@@ -48,10 +48,15 @@ public struct URLTestResult: Hashable {
         self.completedAt = completedAt
     }
 
-    /// Whether a completed probe result exists. The pair is written together, so a zero time is
-    /// the only "not tested" evidence the wire carries.
+    /// Whether a completed probe result exists.
+    ///
+    /// The pair is written together, so a non-positive time is the "not tested" evidence the wire
+    /// carries - EXCEPT that a positive delay is itself proof of a measurement. A producer that
+    /// reports a delay without a time (an older kernel, a hand-built fixture) must still show that
+    /// delay: turning it into "never tested" would hide a measurement the user already paid for, and
+    /// the other clients (Dashboard, Desktop) render the same two fields as a success.
     public var hasResult: Bool {
-        completedAt.timeIntervalSince1970 > 0
+        delay > 0 || completedAt.timeIntervalSince1970 > 0
     }
 
     /// Whether the last completed probe genuinely failed.

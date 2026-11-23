@@ -36,14 +36,16 @@ final class URLTestResultTests: XCTestCase {
         XCTAssertEqual(success.tone, .good)
     }
 
-    /// The pair is written together, so a positive delay with a zero time is not a result either:
-    /// the time is the only "was tested" evidence the wire carries, and the epoch is what an
-    /// absent time becomes once it is a `Date`.
-    func testTheEpochIsNeverTestedEvenWithAPositiveDelay() {
+    /// A positive delay is itself proof of a measurement. The kernel writes the pair together, so
+    /// this state comes from an older producer or a hand-built fixture - but rendering it as
+    /// "never tested" would hide a delay the user already paid for, and Dashboard/Desktop render
+    /// the very same two fields as a success. Tested, not a timeout, and the delay is shown.
+    func testAPositiveDelayWithoutATimeStillShowsTheDelay() {
         let stale = result(delay: 123, at: 0)
-        XCTAssertFalse(stale.hasResult)
-        XCTAssertNil(stale.localizedResultText)
-        XCTAssertEqual(stale.tone, .untested)
+        XCTAssertTrue(stale.hasResult)
+        XCTAssertFalse(stale.isTimeout)
+        XCTAssertEqual(stale.localizedResultText, "123ms")
+        XCTAssertEqual(stale.tone, .good)
     }
 
     /// The installed test packages have no catalog in their bundle, so the timeout text is the key
