@@ -27,6 +27,7 @@ startup_package="$root/Tests/HakoInterfaceStartup"
 command_package="$root/Tests/HakoCommandSubscription"
 contract_package="$root/Tests/HakoConfigurationOwnership"
 diagnostics_package="$root/Tests/HakoDiagnosticsCost"
+display_package="$root/Tests/URLTestDisplay"
 
 core=(
     "Library/Network/SubscriptionInfo.swift"
@@ -80,6 +81,13 @@ diagnostics=(
     "Library/Network/LogHistory.swift"
     "Library/Network/LogPublication.swift"
 )
+#: The node result's display derivation: the three states the delay/time pair carries (never
+#: tested, timeout, success) and the one latency colour decision every surface now reads.
+#: Foundation only, so it compiles into its own package - see
+#: `Tests/URLTestDisplay/Package.swift` for why the views are not here.
+display=(
+    "Library/Network/URLTestResult.swift"
+)
 contract=(
     "Library/Network/CommandScope.swift"
     "Library/Network/ExtensionApplyReceipt.swift"
@@ -131,5 +139,8 @@ done
 for source in "${diagnostics[@]}"; do
     link "$source" "$diagnostics_package/Sources/Policy/$(basename "$source")"
 done
+for source in "${display[@]}"; do
+    link "$source" "$display_package/Sources/Display/$(basename "$source")"
+done
 
-echo "linked ${#core[@]} core, ${#profile[@]} profile, ${#policy[@]} screen-state policy, ${#startup[@]} interface-startup policy, ${#command[@]} command-subscription policy, ${#contract[@]} configuration-ownership and ${#diagnostics[@]} diagnostics-cost source(s) into the test packages"
+echo "linked ${#core[@]} core, ${#profile[@]} profile, ${#policy[@]} screen-state policy, ${#startup[@]} interface-startup policy, ${#command[@]} command-subscription policy, ${#contract[@]} configuration-ownership, ${#diagnostics[@]} diagnostics-cost and ${#display[@]} URL-test display source(s) into the test packages"

@@ -52,10 +52,10 @@ public struct HakoGroupItemView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 8)
-                    if item.urlTestDelay > 0 {
-                        Text(item.delayString)
+                    if let resultText = item.urlTestResult.localizedResultText {
+                        Text(resultText)
                             .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundColor(item.delayColor)
+                            .foregroundColor(item.urlTestResult.color)
                     }
                 }
             }

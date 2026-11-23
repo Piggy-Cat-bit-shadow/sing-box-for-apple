@@ -331,7 +331,7 @@ public class StatusBarController: NSObject, NSMenuDelegate {
             var outboundItemsByTag: [String: NSMenuItem] = [:]
             var outboundData: [(OutboundGroupItem, NSMenuItem)] = []
             var maxTagWidth: CGFloat = 0
-            var maxDelayWidth: CGFloat = 0
+            var maxResultWidth: CGFloat = 0
 
             for outbound in group.items {
                 let outboundItem = NSMenuItem(
@@ -347,35 +347,34 @@ public class StatusBarController: NSObject, NSMenuDelegate {
                 let tagWidth = (outbound.tag as NSString).size(withAttributes: attrs).width
                 maxTagWidth = max(maxTagWidth, tagWidth)
 
-                if outbound.urlTestDelay > 0 {
-                    let delayText = "\(outbound.urlTestDelay)ms"
-                    let delayWidth = (delayText as NSString).size(withAttributes: attrs).width
-                    maxDelayWidth = max(maxDelayWidth, delayWidth)
+                if let resultText = outbound.urlTestResult.localizedResultText {
+                    let resultWidth = (resultText as NSString).size(withAttributes: attrs).width
+                    maxResultWidth = max(maxResultWidth, resultWidth)
                 }
 
                 outboundData.append((outbound, outboundItem))
             }
 
-            let tabLocation = maxTagWidth + 20 + maxDelayWidth
+            let tabLocation = maxTagWidth + 20 + maxResultWidth
             let tabStop = NSTextTab(textAlignment: .right, location: tabLocation)
             let style = NSMutableParagraphStyle()
             style.tabStops = [tabStop]
 
             for (outbound, outboundItem) in outboundData {
-                let delay = outbound.urlTestDelay
-                let delayText = delay > 0 ? "\(delay)ms" : ""
-                let fullText = "\(outbound.tag)\t\(delayText)"
+                let result = outbound.urlTestResult
+                let resultText = result.localizedResultText ?? ""
+                let fullText = "\(outbound.tag)\t\(resultText)"
                 let attrString = NSMutableAttributedString(
                     string: fullText,
                     attributes: [.font: font, .paragraphStyle: style]
                 )
-                if delay > 0 {
-                    let color = NSColor.delayColor(for: delay)
-                    let delayStart = (fullText as NSString).length - (delayText as NSString).length
+                if !resultText.isEmpty {
+                    let color = NSColor.urlTestTone(result.tone)
+                    let resultStart = (fullText as NSString).length - (resultText as NSString).length
                     attrString.addAttribute(
                         .foregroundColor,
                         value: color,
-                        range: NSRange(location: delayStart, length: (delayText as NSString).length)
+                        range: NSRange(location: resultStart, length: (resultText as NSString).length)
                     )
                 }
                 outboundItem.attributedTitle = attrString
@@ -398,7 +397,7 @@ public class StatusBarController: NSObject, NSMenuDelegate {
 
             var outboundData: [(OutboundGroupItem, NSMenuItem)] = []
             var maxTagWidth: CGFloat = 0
-            var maxDelayWidth: CGFloat = 0
+            var maxResultWidth: CGFloat = 0
 
             for outbound in group.items {
                 guard let outboundItem = outboundItemsByTag[outbound.tag] else { return false }
@@ -407,35 +406,34 @@ public class StatusBarController: NSObject, NSMenuDelegate {
                 let tagWidth = (outbound.tag as NSString).size(withAttributes: attrs).width
                 maxTagWidth = max(maxTagWidth, tagWidth)
 
-                if outbound.urlTestDelay > 0 {
-                    let delayText = "\(outbound.urlTestDelay)ms"
-                    let delayWidth = (delayText as NSString).size(withAttributes: attrs).width
-                    maxDelayWidth = max(maxDelayWidth, delayWidth)
+                if let resultText = outbound.urlTestResult.localizedResultText {
+                    let resultWidth = (resultText as NSString).size(withAttributes: attrs).width
+                    maxResultWidth = max(maxResultWidth, resultWidth)
                 }
 
                 outboundData.append((outbound, outboundItem))
             }
 
-            let tabLocation = maxTagWidth + 20 + maxDelayWidth
+            let tabLocation = maxTagWidth + 20 + maxResultWidth
             let tabStop = NSTextTab(textAlignment: .right, location: tabLocation)
             let style = NSMutableParagraphStyle()
             style.tabStops = [tabStop]
 
             for (outbound, outboundItem) in outboundData {
-                let delay = outbound.urlTestDelay
-                let delayText = delay > 0 ? "\(delay)ms" : ""
-                let fullText = "\(outbound.tag)\t\(delayText)"
+                let result = outbound.urlTestResult
+                let resultText = result.localizedResultText ?? ""
+                let fullText = "\(outbound.tag)\t\(resultText)"
                 let attrString = NSMutableAttributedString(
                     string: fullText,
                     attributes: [.font: font, .paragraphStyle: style]
                 )
-                if delay > 0 {
-                    let color = NSColor.delayColor(for: delay)
-                    let delayStart = (fullText as NSString).length - (delayText as NSString).length
+                if !resultText.isEmpty {
+                    let color = NSColor.urlTestTone(result.tone)
+                    let resultStart = (fullText as NSString).length - (resultText as NSString).length
                     attrString.addAttribute(
                         .foregroundColor,
                         value: color,
-                        range: NSRange(location: delayStart, length: (delayText as NSString).length)
+                        range: NSRange(location: resultStart, length: (resultText as NSString).length)
                     )
                 }
                 outboundItem.attributedTitle = attrString
@@ -1065,24 +1063,24 @@ private class StatusBarHeaderView: NSView {
 // MARK: - NSColor Extension
 
 extension NSColor {
-    static func delayColor(for delay: UInt16) -> NSColor {
-        switch delay {
-        case 0:
+    static func urlTestTone(_ tone: URLTestResult.Tone) -> NSColor {
+        switch tone {
+        case .untested:
             return .systemGray
-        case ..<800:
+        case .timeout, .bad:
+            return dynamic(
+                light: NSColor(red: 0.761, green: 0.369, blue: 0.196, alpha: 1),
+                dark: NSColor(red: 0.859, green: 0.541, blue: 0.384, alpha: 1)
+            )
+        case .good:
             return dynamic(
                 light: NSColor(red: 0.239, green: 0.506, blue: 0.408, alpha: 1),
                 dark: NSColor(red: 0.486, green: 0.722, blue: 0.620, alpha: 1)
             )
-        case 800 ..< 1500:
+        case .medium:
             return dynamic(
                 light: NSColor(red: 0.659, green: 0.455, blue: 0.184, alpha: 1),
                 dark: NSColor(red: 0.827, green: 0.643, blue: 0.369, alpha: 1)
-            )
-        default:
-            return dynamic(
-                light: NSColor(red: 0.761, green: 0.369, blue: 0.196, alpha: 1),
-                dark: NSColor(red: 0.859, green: 0.541, blue: 0.384, alpha: 1)
             )
         }
     }

@@ -150,7 +150,7 @@ public struct GroupContentView: View {
                 let rect = CGRect(x: x, y: y, width: GroupsLayout.dotSize, height: GroupsLayout.dotSize)
                 context.fill(
                     Path(roundedRect: rect, cornerRadius: GroupsLayout.dotCornerRadius),
-                    with: .color(item.delayColor)
+                    with: .color(item.urlTestResult.color)
                 )
                 if item.tag == group.selected {
                     let inset = (GroupsLayout.dotSize - GroupsLayout.selectedDotSize) / 2

@@ -60,8 +60,15 @@ public struct OutboundGroupItem: Codable, Hashable {
             urlTestDelay: UInt16(item.urlTestDelay)
         )
     }
+}
 
-    public var delayString: String {
-        "\(urlTestDelay)ms"
+public extension OutboundGroupItem {
+    /// The one derivation every display surface reads.
+    ///
+    /// Not a stored property: the two fields are what the daemon's snapshot carries, and the
+    /// displayed state is a function of them - see `URLTestResult` for the three states and the
+    /// epoch rule.
+    var urlTestResult: URLTestResult {
+        URLTestResult(delay: urlTestDelay, completedAt: urlTestTime)
     }
 }

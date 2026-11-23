@@ -230,8 +230,8 @@ public struct HakoGroupListView: View {
                 HakoProxyMemberRow(
                     name: item.tag,
                     protocolName: item.displayType,
-                    latency: item.urlTestDelay > 0 ? item.delayString : nil,
-                    latencyTint: item.delayColor,
+                    latency: item.urlTestResult.localizedResultText,
+                    latencyTint: item.urlTestResult.color,
                     isSelected: group.selected == item.tag,
                     isSelectable: group.selectable,
                     isTesting: viewModel.testingItems.contains(item.tag),

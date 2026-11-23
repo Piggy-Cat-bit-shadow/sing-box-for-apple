@@ -134,10 +134,10 @@ public struct HakoOutboundPickerView: View {
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                                 Spacer(minLength: 0)
-                                if item.urlTestDelay > 0 {
-                                    Text(item.delayString)
+                                if let resultText = item.urlTestResult.localizedResultText {
+                                    Text(resultText)
                                         .font(.caption.monospacedDigit())
-                                        .foregroundColor(item.delayColor)
+                                        .foregroundColor(item.urlTestResult.color)
                                 }
                             }
                         }

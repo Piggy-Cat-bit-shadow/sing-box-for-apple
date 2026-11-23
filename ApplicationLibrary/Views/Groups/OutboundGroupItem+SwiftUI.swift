@@ -2,16 +2,16 @@ import Library
 import SwiftUI
 
 public extension Color {
-    static func urlTestDelay(_ delay: UInt16) -> Color {
-        switch delay {
-        case 0:
+    static func urlTestTone(_ tone: URLTestResult.Tone) -> Color {
+        switch tone {
+        case .untested:
             return .urlTestNeutral
-        case ..<800:
-            return .urlTestGood
-        case 800 ..< 1500:
-            return .urlTestMedium
-        default:
+        case .timeout, .bad:
             return .urlTestBad
+        case .good:
+            return .urlTestGood
+        case .medium:
+            return .urlTestMedium
         }
     }
 
@@ -41,8 +41,8 @@ public extension Color {
     }
 }
 
-public extension OutboundGroupItem {
-    var delayColor: Color {
-        Color.urlTestDelay(urlTestDelay)
+public extension URLTestResult {
+    var color: Color {
+        Color.urlTestTone(tone)
     }
 }

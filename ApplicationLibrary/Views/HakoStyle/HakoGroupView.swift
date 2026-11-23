@@ -159,7 +159,7 @@ public struct HakoGroupContentView: View {
                 let rect = CGRect(x: x, y: y, width: HakoGroupsLayout.dotSize, height: HakoGroupsLayout.dotSize)
                 context.fill(
                     Path(roundedRect: rect, cornerRadius: HakoGroupsLayout.dotCornerRadius),
-                    with: .color(item.delayColor)
+                    with: .color(item.urlTestResult.color)
                 )
                 if item.tag == group.selected {
                     let inset = (HakoGroupsLayout.dotSize - HakoGroupsLayout.selectedDotSize) / 2
