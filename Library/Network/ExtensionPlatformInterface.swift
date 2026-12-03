@@ -382,14 +382,16 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
             packetFlow: tunnel.packetFlow,
             mtu: mtu,
             onFailure: { [weak self] reason in
-                self?.tunnel.handleTunnelFailure(
+                guard let self else { return }
+                self.tunnel.handleTunnelFailure(
                     session: session,
                     source: String(localized: "PacketFlow fallback"),
                     reason: reason
                 )
             },
             logLine: { [weak self] line in
-                self?.tunnel.writeMessage(line, level: .warn)
+                guard let self else { return }
+                self.tunnel.writeMessage(line, level: .warn)
             }
         )
         do {

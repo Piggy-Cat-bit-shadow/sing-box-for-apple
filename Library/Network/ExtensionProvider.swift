@@ -381,6 +381,13 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         let reporter = TunFailureReporter(provider: self, session: failureSession)
         commandServer?.setTunFailureReporter(reporter)
         tunFailureReporter = reporter
+        #if DEBUG
+            // Device acceptance: there is no product way to make the core fail a TUN on demand, so
+            // a Debug build can inject the same report the reporter would deliver. Two calls 100 ms
+            // apart exercise the duplicate rule; a stop before the delay exercises the silence rule;
+            // a restart before it exercises the stale-session rule. Release has no such path.
+            scheduleDebugTunnelFailureInjection(session: failureSession)
+        #endif
 
         #if os(iOS)
             // The App Group is what lets this process and the app share a container. A re-signed
@@ -544,6 +551,31 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             writeMessage("(packet-tunnel) ignored a duplicate tunnel failure (\(source)): \(reason)", level: .debug)
         }
     }
+
+    #if DEBUG
+        /// Arms the Debug-only failure injection controlled by `injectTunnelFailureAfterSeconds`.
+        ///
+        /// The option is read from the same start-options dictionary the app already supplies, so a
+        /// Debug build can be driven without a code change. Nothing in a Release build references
+        /// the key.
+        private func scheduleDebugTunnelFailureInjection(session: UInt64) {
+            guard let seconds = (tunnelOptions?["injectTunnelFailureAfterSeconds"] as? NSNumber)?.doubleValue,
+                  seconds > 0
+            else {
+                return
+            }
+            writeMessage("(packet-tunnel) DEBUG: a tunnel failure will be injected in \(seconds)s", level: .warn)
+            for attempt in 0 ..< 2 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + seconds + Double(attempt) * 0.1) { [weak self] in
+                    self?.handleTunnelFailure(
+                        session: session,
+                        source: "injected",
+                        reason: "debug injection \(attempt + 1)"
+                    )
+                }
+            }
+        }
+    #endif
 
     // MARK: - PacketFlow fallback (HK-P1-04)
 
