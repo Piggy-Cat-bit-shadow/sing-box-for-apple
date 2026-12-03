@@ -89,13 +89,15 @@ diagnostics=(
 display=(
     "Library/Network/URLTestResult.swift"
 )
-#: The Hako TUN takeover rules: what a core tunnel-failure report may do to the current session
-#: (HK-P1-03), and the PacketFlow fallback's frame format, queue budget, bounded backoff and errno
-#: classification (HK-P1-04). All are Foundation-only value types, so they compile into their own
+#: The Hako TUN takeover rules: what a core tunnel-failure report may do to the current service
+#: (HK-P1-03), the PacketFlow fallback's frame format, queue budget, bounded backoff and errno
+#: classification (HK-P1-04), and the start-options rule that keeps Debug acceptance switches out
+#: of a later start (HK-P2-03). All are Foundation-only value types, so they compile into their own
 #: package - see `Tests/HakoTunnelTakeover/Package.swift` for why the Darwin pumps are not here.
 takeover=(
     "Library/Network/TunnelFailureTakeover.swift"
     "Library/Network/PacketFlowPolicy.swift"
+    "Library/Network/ExtensionStartOptions.swift"
 )
 contract=(
     "Library/Network/CommandScope.swift"

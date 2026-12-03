@@ -323,8 +323,10 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         // degrades that in place instead of asking for a bridge.
         //
         // `forcePacketFlowFallback` is a Debug-only start option used to verify the fallback on a
-        // device whose probes succeed; Release builds ignore it and keep the priority below.
-        let forcedFallback = Self.forcesPacketFlowFallback(tunnel.tunnelOptions)
+        // device whose probes succeed. It is session-scoped, set only by `startTunnel` from that
+        // call's options (never persisted), and false in Release, so the priority below is the
+        // shipping behaviour.
+        let forcedFallback = tunnel.debugForcePacketFlowFallback
         if !forcedFallback {
             if let tunFd = tunnel.packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32 {
                 ret0_.pointee = tunFd
@@ -350,20 +352,6 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         try openPacketFlowFallback(mtu: fallbackMTU, ret0_)
     }
 
-    /// Whether a Debug build was asked to exercise the fallback even though a direct descriptor
-    /// might exist.
-    ///
-    /// The only way to prove the fallback branch end to end on a device whose private KVC probe
-    /// succeeds is to skip both probes deliberately. The switch is compiled out of Release: a
-    /// shipping build must keep the real priority, and the fallback stays what it is - the answer
-    /// to a platform that cannot hand over a utun.
-    private static func forcesPacketFlowFallback(_ options: [String: NSObject]?) -> Bool {
-        #if DEBUG
-            return (options?["forcePacketFlowFallback"] as? NSNumber)?.boolValue ?? false
-        #else
-            return false
-        #endif
-    }
 
     /// Starts the PacketFlow fallback transport and answers with the core end of its socketpair.
     ///
@@ -378,13 +366,17 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
     /// log says which half failed.
     private func openPacketFlowFallback(mtu: Int, _ ret0_: UnsafeMutablePointer<Int32>) throws {
         let session = tunnel.currentTunnelFailureSession
+        // The bridge owns a generation of its own: the Go layer filters stale TUN generations, but
+        // a platform bridge replaced by a later open is invisible to it (HK-P1-03-R2).
+        let generation = tunnel.beginPacketFlowFailureGeneration()
         let bridge = PacketFlowBridge(
             packetFlow: tunnel.packetFlow,
             mtu: mtu,
             onFailure: { [weak self] reason in
                 guard let self else { return }
-                self.tunnel.handleTunnelFailure(
+                self.tunnel.handlePlatformTunnelFailure(
                     session: session,
+                    generation: generation,
                     source: String(localized: "PacketFlow fallback"),
                     reason: reason
                 )

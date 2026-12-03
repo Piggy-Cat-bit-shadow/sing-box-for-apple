@@ -31,6 +31,13 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     /// the command server is still able to call it.
     private var tunFailureReporter: TunFailureReporter?
 
+    /// Whether this session's starts should force the PacketFlow fallback.
+    ///
+    /// Set from the Debug-only start option by `startTunnel` and never persisted: the snapshot is
+    /// written without it, so a later start with no options cannot inherit it (HK-P2-03). Release
+    /// keeps it false because the option is only consumed under `#if DEBUG`.
+    private(set) var debugForcePacketFlowFallback = false
+
     /// The PacketFlow fallback transport, when the direct descriptor probes both failed (HK-P1-04).
     ///
     /// Owned by the provider, not the platform interface, because the stop order is the provider's:
@@ -281,6 +288,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // previous session is still running. A start that is itself superseded bumps the session
         // again, so its reporter can no longer cancel the newer one.
         let failureSession = tunnelFailureGate.beginSession()
+        debugForcePacketFlowFallback = false
         stopPacketFlowBridge()
 
         let basePath: String
@@ -316,7 +324,17 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             }
         #endif
 
-        let effectiveOptions = try resolveStartOptions(startOptions)
+        var effectiveOptions = try resolveStartOptions(startOptions)
+        // HK-P2-03: the two Debug acceptance options are consumed from THIS call's options only.
+        // They are removed from the dictionary before it is stored or persisted, so a later
+        // `startTunnel(options: nil)` reads a snapshot that cannot re-arm them.
+        #if DEBUG
+            let debugOptions = ExtensionStartOptions.debugOptions(in: effectiveOptions)
+        #else
+            let debugOptions = ExtensionStartOptions.DebugOptions()
+        #endif
+        effectiveOptions = ExtensionStartOptions.withoutDebugOptions(effectiveOptions)
+        debugForcePacketFlowFallback = debugOptions.forcePacketFlowFallback
         try applyStartOptions(effectiveOptions)
         if effectiveOptions["configContent"] == nil {
             throw ExtensionStartupError("(packet-tunnel) error: missing configContent in tunnel options")
@@ -386,7 +404,10 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             // a Debug build can inject the same report the reporter would deliver. Two calls 100 ms
             // apart exercise the duplicate rule; a stop before the delay exercises the silence rule;
             // a restart before it exercises the stale-session rule. Release has no such path.
-            scheduleDebugTunnelFailureInjection(session: failureSession)
+            scheduleDebugTunnelFailureInjection(
+                session: failureSession,
+                after: debugOptions.injectTunnelFailureAfterSeconds
+            )
         #endif
 
         #if os(iOS)
@@ -524,14 +545,43 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         tunnelFailureGate.currentSession()
     }
 
-    /// Applies the session rule to one report from libbox (or from the platform's own bridge).
+    /// Allocates the generation a PacketFlow bridge created right now reports under.
+    ///
+    /// A new TUN open (including a platform-settings rebuild inside the same session) calls this
+    /// before it creates its bridge, so the bridge replaced by that open can no longer cancel the
+    /// service that replaced it.
+    func beginPacketFlowFailureGeneration() -> UInt64 {
+        tunnelFailureGate.beginPlatformBridgeGeneration()
+    }
+
+    /// A report from libbox's own reporter.
     ///
     /// The report may arrive on a core goroutine, so the decision is taken under the gate's lock
     /// and the NetworkExtension call is made after it is released. Only `.cancel` reaches
     /// `cancelTunnelWithError`; every other outcome is a log line, because a stop the user asked
     /// for must not surface as a failure.
     func handleTunnelFailure(session: UInt64, source: String, reason: String) {
-        switch tunnelFailureGate.decide(session: session) {
+        applyTunnelFailureDecision(
+            tunnelFailureGate.decideCoreReport(session: session),
+            source: source,
+            reason: reason
+        )
+    }
+
+    /// A report from the platform's own PacketFlow bridge.
+    ///
+    /// It carries the generation it was created under, which is the one check the Go layer cannot
+    /// make for it: the Go bridge only reports for the tunnel generation it is bound to.
+    func handlePlatformTunnelFailure(session: UInt64, generation: UInt64, source: String, reason: String) {
+        applyTunnelFailureDecision(
+            tunnelFailureGate.decidePlatformReport(session: session, generation: generation),
+            source: source,
+            reason: reason
+        )
+    }
+
+    private func applyTunnelFailureDecision(_ decision: TunnelFailureTakeover.Decision, source: String, reason: String) {
+        switch decision {
         case .cancel:
             let headline = String(localized: "The VPN tunnel stopped unexpectedly")
             let message = "\(headline) (\(source)): \(reason)"
@@ -545,6 +595,8 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             ]))
         case .dropStaleSession:
             writeMessage("(packet-tunnel) ignored a tunnel failure from an earlier session (\(source)): \(reason)", level: .debug)
+        case .dropStaleGeneration:
+            writeMessage("(packet-tunnel) ignored a tunnel failure from a replaced PacketFlow bridge (\(source)): \(reason)", level: .debug)
         case .dropStopping:
             writeMessage("(packet-tunnel) tunnel failure during an active stop, not cancelled (\(source)): \(reason)", level: .debug)
         case .dropAlreadyReported:
@@ -555,13 +607,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     #if DEBUG
         /// Arms the Debug-only failure injection controlled by `injectTunnelFailureAfterSeconds`.
         ///
-        /// The option is read from the same start-options dictionary the app already supplies, so a
-        /// Debug build can be driven without a code change. Nothing in a Release build references
-        /// the key.
-        private func scheduleDebugTunnelFailureInjection(session: UInt64) {
-            guard let seconds = (tunnelOptions?["injectTunnelFailureAfterSeconds"] as? NSNumber)?.doubleValue,
-                  seconds > 0
-            else {
+        /// The value comes from the explicit start options of this `startTunnel` call only; it is
+        /// stripped before the options are persisted, so the next option-less start cannot re-arm
+        /// it (HK-P2-03). Nothing in a Release build references the key.
+        private func scheduleDebugTunnelFailureInjection(session: UInt64, after seconds: Double) {
+            guard seconds > 0 else {
                 return
             }
             writeMessage("(packet-tunnel) DEBUG: a tunnel failure will be injected in \(seconds)s", level: .warn)
@@ -714,9 +764,20 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // goroutine) must not block behind it. The generation makes that safe.
         var generation: UInt64 = 0
         var document: LibboxApplyOutcomeDocument?
+        // HK-P1-03-R2: the token is read before this attempt begins. A platform-settings rebuild
+        // stops the old service and then starts a new one inside the SAME session, so the
+        // session-wide stop latch must be re-opened for the rebuilt service - but only if no stop
+        // is newer than this attempt (the token check below).
+        let stopToken = tunnelFailureGate.currentStopToken()
         do {
             try withServiceLifecycleLock {
                 generation = bumpServiceGeneration()
+                // The rebuilt service is live from here on. Re-arm the failure rule for the service
+                // instance that is about to run; without this, a rebuild's `stopService()` would
+                // silence the new TUN's reports for the rest of the session (HK-P1-03-R2).
+                if tunnelFailureGate.beginServiceRestart(ifStopTokenIs: stopToken) == nil {
+                    writeMessage("(packet-tunnel) a stop was requested before this start could re-arm the failure takeover; reports stay silent for this attempt", level: .debug)
+                }
                 // The request token reaches the kernel now. `applyServiceChangeReport(withRequest:)`
                 // echoes it in `report.requestId` and names the instance it left running, which is
                 // what the receipt carries back to the app. A kernel that predates the entry falls
@@ -1016,7 +1077,9 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         }
         let options: [String: NSObject]
         do {
-            options = try ExtensionStartOptions.decode(messageData)
+            // HK-P2-03: a reload request may carry the Debug acceptance keys too; they are
+            // session-start tools and must not reach memory, persistence, or a later start.
+            options = ExtensionStartOptions.withoutDebugOptions(try ExtensionStartOptions.decode(messageData))
         } catch {
             return encodeReceipt(
                 requestID: "",

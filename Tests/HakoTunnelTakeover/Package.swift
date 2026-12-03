@@ -1,7 +1,8 @@
 // swift-tools-version:5.7
 import PackageDescription
 
-// The tunnel-failure takeover rule (HK-P1-03) and the PacketFlow frame/budget policy (HK-P1-04).
+// The tunnel-failure takeover rule (HK-P1-03), the PacketFlow frame/budget policy (HK-P1-04), and the
+// start-options persistence rule that keeps Debug acceptance switches out of a later start (HK-P2-03).
 //
 // Why this package exists: both decisions are pure value types with no NetworkExtension, no
 // Darwin and no Libbox import, which is exactly why they can be driven on a host. The failure
