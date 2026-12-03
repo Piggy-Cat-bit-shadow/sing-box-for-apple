@@ -46,6 +46,30 @@ enum ExtensionStartOptions {
         )
     }
 
+    /// The Debug values carried by THIS call's explicit options only.
+    ///
+    /// A persisted snapshot is never a source for them: it is written without the keys, and a
+    /// snapshot from an older build that still contains one is scrubbed by `resolve` before any
+    /// value could be read. This is the only entry point the provider uses to arm them.
+    static func explicitDebugOptions(_ explicit: [String: NSObject]?) -> DebugOptions {
+        debugOptions(in: explicit ?? [:])
+    }
+
+    /// Resolves the start options exactly the way the provider does.
+    ///
+    /// Explicit options win; the persisted snapshot fills the rest. Both inputs are stripped of
+    /// the Debug-only keys **before** the merge, so an old snapshot cannot reintroduce a key that
+    /// this call did not pass. The provider reads the Debug values with
+    /// `explicitDebugOptions(_:)`; `resolve` never returns them.
+    static func resolve(explicit: [String: NSObject]?, persisted: [String: NSObject]?) -> [String: NSObject] {
+        let explicitOptions = withoutDebugOptions(explicit ?? [:])
+        let persistedOptions = withoutDebugOptions(persisted ?? [:])
+        guard explicitOptions["configContent"] == nil else {
+            return explicitOptions
+        }
+        return persistedOptions.merging(explicitOptions) { _, new in new }
+    }
+
     /// The options without the Debug-only keys.
     ///
     /// Used on the way in (explicit start options), on the way through (a reload request) and on

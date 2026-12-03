@@ -9,29 +9,44 @@ import XCTest
 /// failure reporter, so the first unexpected engine exit only reached a Go log line and the
 /// NetworkExtension session stayed up, connected and carrying nothing. The rule has to forward
 /// that report to `cancelTunnelWithError` exactly once, and it has to keep the cases where
-/// cancelling would be wrong silent: an active stop, a session that is gone, and a bridge that a
-/// later TUN open replaced.
+/// cancelling would be wrong silent: an active stop, a session that is gone, a bridge that a later
+/// TUN open replaced, and a callback that was claimed for a TUN a rebuild replaced.
 ///
-/// HK-P1-03-R2 adds the case the first revision got wrong: a platform-settings rebuild stops the
-/// service and starts a new one **inside the same session**. The stop latch must not survive into
-/// the rebuilt service. `beginServiceRestart` is that re-arm, and the tests below pin both its
-/// success path (new service can cancel once) and its guard (a stop newer than the in-flight start
-/// keeps the rule closed).
+/// HK-P1-03-R2: a platform-settings rebuild stops the service and starts a new one **inside the
+/// same session**. The stop latch must not survive into the rebuilt service, and a live reload
+/// that keeps the same TUN must not hand out a second report.
+///
+/// HK-P1-03-R3: libbox releases its generation lock before it calls the reporter, so a callback
+/// claimed for the old TUN can be delivered after the rebuild opened the new one. The report now
+/// carries the generation its claim accepted; a report whose number is not the service's current
+/// generation is dropped **before** the duplicate check, so it cannot consume the replacement's one
+/// report and cancel it with the old reason.
 final class TunnelFailureTakeoverTests: XCTestCase {
     // MARK: - One abnormal exit
 
     func testTheFirstReportOfALiveSessionCancels() {
         var takeover = TunnelFailureTakeover()
         let session = takeover.beginSession()
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .cancel)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .cancel)
     }
 
     func testASecondReportOfTheSameSessionIsDropped() {
         var takeover = TunnelFailureTakeover()
         let session = takeover.beginSession()
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .cancel)
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .dropAlreadyReported)
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .dropAlreadyReported)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .cancel)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .dropAlreadyReported)
+    }
+
+    /// The provider has not adopted a libbox generation yet on the first apply of a session; the
+    /// first report's number becomes the current one (there is no earlier TUN in that session it
+    /// could be confused with).
+    func testTheFirstReportAdoptsItsGenerationWhenTheProviderHasNotSyncedOne() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNil(takeover.coreGeneration)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 7), .cancel)
+        XCTAssertEqual(takeover.coreGeneration, 7)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 8), .dropStaleGeneration)
     }
 
     /// Concurrent duplicates must still produce one cancel. The Go side reports once per
@@ -45,7 +60,7 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         DispatchQueue.concurrentPerform(iterations: 64) { _ in
             lock.lock()
             defer { lock.unlock() }
-            calls.add(String(describing: gate.decideCoreReport(session: session)))
+            calls.add(String(describing: gate.decideCoreReport(session: session, generation: 1)))
         }
         let decisions = calls.compactMap { $0 as? String }
         XCTAssertEqual(decisions.count, 64)
@@ -59,7 +74,7 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         var takeover = TunnelFailureTakeover()
         let session = takeover.beginSession()
         takeover.beginStop()
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .dropStopping)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .dropStopping)
     }
 
     func testAStopIsIdempotentAndLegalBeforeAnySession() {
@@ -67,9 +82,9 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         takeover.beginStop()
         // No session has begun: nothing may cancel, and the zero session must not be mistaken for
         // a live one.
-        XCTAssertEqual(takeover.decideCoreReport(session: 0), .dropStopping)
+        XCTAssertEqual(takeover.decideCoreReport(session: 0, generation: 0), .dropStopping)
         let session = takeover.beginSession()
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .cancel)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .cancel)
     }
 
     // MARK: - Old sessions are rejected
@@ -79,14 +94,14 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         let first = takeover.beginSession()
         let second = takeover.beginSession()
         XCTAssertNotEqual(first, second)
-        XCTAssertEqual(takeover.decideCoreReport(session: first), .dropStaleSession)
-        XCTAssertEqual(takeover.decideCoreReport(session: second), .cancel)
+        XCTAssertEqual(takeover.decideCoreReport(session: first, generation: 1), .dropStaleSession)
+        XCTAssertEqual(takeover.decideCoreReport(session: second, generation: 1), .cancel)
     }
 
     func testAReportFromAnUnknownFutureSessionIsRejected() {
         var takeover = TunnelFailureTakeover()
         let session = takeover.beginSession()
-        XCTAssertEqual(takeover.decideCoreReport(session: session + 1), .dropStaleSession)
+        XCTAssertEqual(takeover.decideCoreReport(session: session + 1, generation: 1), .dropStaleSession)
     }
 
     // MARK: - Restart
@@ -96,11 +111,11 @@ final class TunnelFailureTakeoverTests: XCTestCase {
     func testANewSessionAfterAReportedFailureCanCancelAgain() {
         var takeover = TunnelFailureTakeover()
         let first = takeover.beginSession()
-        XCTAssertEqual(takeover.decideCoreReport(session: first), .cancel)
+        XCTAssertEqual(takeover.decideCoreReport(session: first, generation: 1), .cancel)
         takeover.beginStop()
         let second = takeover.beginSession()
-        XCTAssertEqual(takeover.decideCoreReport(session: first), .dropStaleSession)
-        XCTAssertEqual(takeover.decideCoreReport(session: second), .cancel)
+        XCTAssertEqual(takeover.decideCoreReport(session: first, generation: 1), .dropStaleSession)
+        XCTAssertEqual(takeover.decideCoreReport(session: second, generation: 1), .cancel)
     }
 
     /// A start that never reached `beginSession` (the provider was recreated, or the start was
@@ -117,22 +132,24 @@ final class TunnelFailureTakeoverTests: XCTestCase {
 
     // MARK: - HK-P1-03-R2: a rebuild inside one session
 
-    /// The counterexample: `performApply(reinstallsPlatformSettings: true)` calls `stopService()`
+    /// The R2 counterexample: `performApply(reinstallsPlatformSettings: true)` calls `stopService()`
     /// and then `startService()` without a new session. Before the fix the stop latch survived and
     /// both reports of the rebuilt service were `.dropStopping`.
     func testASuccessfulRebuildRearmsTheRuleAndTheNewServiceReportsOnce() {
         var takeover = TunnelFailureTakeover()
         let session = takeover.beginSession()
+        // The first service is published by the initial start.
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
         // Rebuild: the provider stops the old service first.
         takeover.beginStop()
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .dropStopping)
-        // startService() re-arms the rule for the service instance it is about to run.
-        let restartedGeneration = takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .dropStopping)
+        // The apply reopened the TUN; the provider re-arms with that generation.
+        let restartedGeneration = takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 2)
         XCTAssertNotNil(restartedGeneration)
         // The rebuilt service reports twice: exactly one cancel, and it is the first report whose
         // reason the caller passes to `cancelTunnelWithError`.
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .cancel)
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .dropAlreadyReported)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .cancel)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .dropAlreadyReported)
     }
 
     /// The cancellation carries the FIRST reason: the caller only passes a reason to
@@ -143,7 +160,7 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         let session = takeover.beginSession()
         var delivered: [String] = []
         for reason in ["first: engine read", "second: engine wait"] {
-            if takeover.decideCoreReport(session: session) == .cancel {
+            if takeover.decideCoreReport(session: session, generation: 1) == .cancel {
                 delivered.append(reason)
             }
         }
@@ -157,8 +174,8 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         let session = takeover.beginSession()
         let tokenAtAttemptStart = takeover.stopToken
         takeover.beginStop() // the stop wins the race
-        XCTAssertNil(takeover.beginServiceRestart(ifStopTokenIs: tokenAtAttemptStart))
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .dropStopping)
+        XCTAssertNil(takeover.beginServiceRestart(ifStopTokenIs: tokenAtAttemptStart, coreGeneration: 1))
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .dropStopping)
     }
 
     /// A rebuild's old generation must not be able to report through the platform bridge after
@@ -169,11 +186,11 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         let oldBridge = takeover.beginPlatformBridge()
         // Rebuild.
         takeover.beginStop()
-        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken))
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 2))
         let newBridge = takeover.beginPlatformBridge()
         XCTAssertEqual(takeover.decidePlatformReport(session: session, generation: oldBridge), .dropStaleGeneration)
         XCTAssertEqual(takeover.decidePlatformReport(session: session, generation: newBridge), .cancel)
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .dropAlreadyReported)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .dropAlreadyReported)
     }
 
     func testAPlatformReportFromAnOlderSessionIsRejected() {
@@ -193,7 +210,7 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         let session = takeover.beginSession()
         let bridge = takeover.beginPlatformBridge()
         XCTAssertEqual(takeover.decidePlatformReport(session: session, generation: bridge), .cancel)
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .dropAlreadyReported)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .dropAlreadyReported)
     }
 
     /// A rebuild retires the old bridge even when the new service ends up on the direct transport
@@ -203,11 +220,11 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         let session = takeover.beginSession()
         let oldBridge = takeover.beginPlatformBridge()
         takeover.beginStop()
-        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken))
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 2))
         XCTAssertEqual(takeover.decidePlatformReport(session: session, generation: oldBridge), .dropStaleGeneration)
         // The rebuilt service itself can still report through the core entry, exactly once.
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .cancel)
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .dropAlreadyReported)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .cancel)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .dropAlreadyReported)
     }
 
     /// A genuine user stop after a successful rebuild must be silent again for both sources.
@@ -215,11 +232,67 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         var takeover = TunnelFailureTakeover()
         let session = takeover.beginSession()
         takeover.beginStop()
-        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken))
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 2))
         let bridge = takeover.beginPlatformBridge()
         takeover.beginStop()
-        XCTAssertEqual(takeover.decideCoreReport(session: session), .dropStopping)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .dropStopping)
         XCTAssertEqual(takeover.decidePlatformReport(session: session, generation: bridge), .dropStopping)
+    }
+
+    // MARK: - HK-P1-03-R3: a delayed callback from the replaced TUN
+
+    /// The R3 race: a callback was claimed for generation 1, the rebuild published generation 2,
+    /// and only then does the old callback arrive. It must be dropped as a stale generation and,
+    /// crucially, must not consume the new service's one report.
+    func testACallbackClaimedForTheReplacedTunIsDroppedAfterARebuild() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+        // The old engine claims its report before the rebuild starts, but the platform call is
+        // delayed past the rebuild.
+        takeover.beginStop()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 2))
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .dropStaleGeneration)
+        // The replacement still gets its own single report.
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .cancel)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .dropAlreadyReported)
+    }
+
+    /// A stale-generation report arriving after the replacement already cancelled is not a second
+    /// cancellation, and it does not replace the first reason.
+    func testAStaleCallbackAfterTheReplacementCancelledIsDropped() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+        takeover.beginStop()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 2))
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .cancel)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .dropStaleGeneration)
+    }
+
+    /// A live reload (`unchanged`/`applied_live`) keeps the same TUN, so the provider must not
+    /// call `beginServiceRestart`; the first failure's entitlement survives and the second report
+    /// of the same generation is a duplicate, not a second cancel.
+    func testALiveReloadDoesNotResetTheReportEntitlement() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+        let serviceGeneration = takeover.serviceGeneration
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .cancel)
+        // A live reload happened: no beginServiceRestart, same generation, same service instance.
+        XCTAssertEqual(takeover.serviceGeneration, serviceGeneration)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .dropAlreadyReported)
+    }
+
+    /// The same live reload must not let a *stale* generation in either: the adopted number stays
+    /// in force until a real reinstall replaces it.
+    func testALiveReloadKeepsRejectingAnOlderGeneration() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 2))
+        // No re-arm (live reload).
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .dropStaleGeneration)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .cancel)
     }
 
     // MARK: - The gate
@@ -231,9 +304,9 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         XCTAssertEqual(gate.currentSession(), first)
         let second = gate.beginSession()
         XCTAssertEqual(gate.currentSession(), second)
-        XCTAssertEqual(gate.decideCoreReport(session: first), .dropStaleSession)
+        XCTAssertEqual(gate.decideCoreReport(session: first, generation: 1), .dropStaleSession)
         gate.beginStop()
-        XCTAssertEqual(gate.decideCoreReport(session: second), .dropStopping)
+        XCTAssertEqual(gate.decideCoreReport(session: second, generation: 1), .dropStopping)
     }
 
     /// A stop that lands between two sessions must not silence the second one: `beginSession`
@@ -244,8 +317,22 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         gate.beginStop()
         let second = gate.beginSession()
         XCTAssertNotEqual(first, second)
-        XCTAssertEqual(gate.decideCoreReport(session: first), .dropStaleSession)
-        XCTAssertEqual(gate.decideCoreReport(session: second), .cancel)
+        XCTAssertEqual(gate.decideCoreReport(session: first, generation: 1), .dropStaleSession)
+        XCTAssertEqual(gate.decideCoreReport(session: second, generation: 1), .cancel)
+    }
+
+    func testTheGateExposesTheCoreGenerationTheProviderCompares() {
+        let gate = TunnelFailureGate()
+        let session = gate.beginSession()
+        XCTAssertNil(gate.currentCoreGeneration(), "a fresh session has not adopted a generation yet")
+        XCTAssertNotNil(gate.beginServiceRestart(ifStopTokenIs: gate.currentStopToken(), coreGeneration: 4))
+        XCTAssertEqual(gate.currentCoreGeneration(), 4)
+        // A live reload does not call beginServiceRestart; the adopted number stays.
+        XCTAssertEqual(gate.currentCoreGeneration(), 4)
+        // A new session forgets it; the first report of that session may adopt its own.
+        _ = gate.beginSession()
+        XCTAssertNil(gate.currentCoreGeneration())
+        XCTAssertEqual(gate.decideCoreReport(session: gate.currentSession(), generation: 9), .cancel)
     }
 
     func testTheGateRunsTheRebuildTransitionUnderItsLock() {
@@ -253,13 +340,14 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         let session = gate.beginSession()
         let token = gate.currentStopToken()
         gate.beginStop()
-        XCTAssertNil(gate.beginServiceRestart(ifStopTokenIs: token))
-        XCTAssertEqual(gate.decideCoreReport(session: session), .dropStopping)
+        XCTAssertNil(gate.beginServiceRestart(ifStopTokenIs: token, coreGeneration: 2))
+        XCTAssertEqual(gate.decideCoreReport(session: session, generation: 2), .dropStopping)
 
-        let restarted = gate.beginServiceRestart(ifStopTokenIs: gate.currentStopToken())
+        let restarted = gate.beginServiceRestart(ifStopTokenIs: gate.currentStopToken(), coreGeneration: 3)
         XCTAssertNotNil(restarted)
         let bridge = gate.beginPlatformBridgeGeneration()
         XCTAssertEqual(gate.decidePlatformReport(session: session, generation: bridge), .cancel)
-        XCTAssertEqual(gate.decideCoreReport(session: session), .dropAlreadyReported)
+        XCTAssertEqual(gate.decideCoreReport(session: session, generation: 3), .dropAlreadyReported)
+        XCTAssertEqual(gate.decideCoreReport(session: session, generation: 2), .dropStaleGeneration)
     }
 }

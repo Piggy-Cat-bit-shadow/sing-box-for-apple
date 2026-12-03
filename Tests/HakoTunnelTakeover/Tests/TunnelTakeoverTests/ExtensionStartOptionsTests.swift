@@ -3,17 +3,20 @@ import XCTest
 
 @testable import Policy
 
-/// HK-P2-03: Debug acceptance start options must not survive the start that used them.
+/// HK-P2-03 / HK-P2-03-R2: Debug acceptance start options must not survive the start that used
+/// them, and they must only ever come from that call's explicit options.
 ///
-/// The defect: `startTunnel` persists the whole effective start-options dictionary and a later
-/// `startTunnel(options: nil)` reads it back. Once a Debug run passed
+/// The defect: `startTunnel` persisted the whole effective start-options dictionary and a later
+/// `startTunnel(options: nil)` read it back. Once a Debug run passed
 /// `injectTunnelFailureAfterSeconds` or `forcePacketFlowFallback`, every later option-less start
 /// re-armed the failure injection or forced the PacketFlow fallback.
 ///
-/// The policy is `ExtensionStartOptions.debugOptions(in:)` (read once, from the explicit options of
-/// this call) plus `withoutDebugOptions(_:)` (what may be stored or persisted). The provider applies
-/// the second before `applyStartOptions` and `persistStartOptions`; these tests pin the data rule
-/// independently of the provider.
+/// R2 found that the first fix read the Debug values from the merged `effectiveOptions` *before*
+/// stripping the dictionary, so an old snapshot still polluted the very start that read it. The
+/// production order is now: (1) read the Debug values from the explicit options of this call,
+/// (2) resolve/strip both sides, (3) store/persist the stripped result. `ExtensionStartOptions`
+/// owns both steps so these tests drive the same functions in the same order the provider does:
+/// `decode` (the load) -> `resolve` (the merge) and `explicitDebugOptions` (the arming).
 final class ExtensionStartOptionsTests: XCTestCase {
     private let debugKeys = ["forcePacketFlowFallback", "injectTunnelFailureAfterSeconds"]
 
@@ -37,46 +40,86 @@ final class ExtensionStartOptionsTests: XCTestCase {
         XCTAssertEqual(debug.injectTunnelFailureAfterSeconds, 0)
     }
 
-    /// The counterexample's vector: what the provider writes to the snapshot must not carry either
-    /// key, so a `startTunnel(options: nil)` that reads it back cannot re-arm them.
-    func testThePersistedSnapshotCannotCarryDebugOptions() throws {
-        let options: [String: NSObject] = [
-            "configContent": "x" as NSString,
-            "requestID": "r1" as NSString,
+    /// The R2 vector, driven through the production resolution: an old snapshot still containing
+    /// the keys is decoded (the load) and resolved (the merge) - and neither the effective options
+    /// nor the explicit Debug values end up armed.
+    func testTheProductionResolutionScrubsAnOldSnapshot() throws {
+        let oldSnapshot = try ExtensionStartOptions.encode([
+            "configContent": "old" as NSString,
+            "forcePacketFlowFallback": NSNumber(value: true),
+            "injectTunnelFailureAfterSeconds": NSNumber(value: 30),
+        ])
+        let persisted = try ExtensionStartOptions.decode(oldSnapshot)
+        let effective = ExtensionStartOptions.resolve(explicit: nil, persisted: persisted)
+        for key in debugKeys {
+            XCTAssertNil(effective[key], "\(key) must not survive the production resolution")
+        }
+        XCTAssertEqual(effective["configContent"] as? String, "old")
+        let armed = ExtensionStartOptions.explicitDebugOptions(nil)
+        XCTAssertFalse(armed.forcePacketFlowFallback, "a snapshot value must not arm the forced fallback")
+        XCTAssertEqual(armed.injectTunnelFailureAfterSeconds, 0, "a snapshot value must not arm the injection")
+    }
+
+    /// The same order with explicit options that do not carry the keys: the snapshot's values are
+    /// stripped before the merge and can never become effective.
+    func testPersistedDebugValuesCannotBecomeEffective() throws {
+        let persisted = try ExtensionStartOptions.decode(ExtensionStartOptions.encode([
+            "configContent": "old" as NSString,
+            "forcePacketFlowFallback": NSNumber(value: true),
+            "injectTunnelFailureAfterSeconds": NSNumber(value: 30),
+        ]))
+        let explicit: [String: NSObject] = ["systemProxyEnabled": NSNumber(value: false)]
+        let effective = ExtensionStartOptions.resolve(explicit: explicit, persisted: persisted)
+        XCTAssertNil(effective["forcePacketFlowFallback"])
+        XCTAssertNil(effective["injectTunnelFailureAfterSeconds"])
+        XCTAssertEqual(effective["configContent"] as? String, "old")
+        XCTAssertEqual((effective["systemProxyEnabled"] as? NSNumber)?.boolValue, false)
+
+        let armed = ExtensionStartOptions.explicitDebugOptions(explicit)
+        XCTAssertFalse(armed.forcePacketFlowFallback)
+        XCTAssertEqual(armed.injectTunnelFailureAfterSeconds, 0)
+    }
+
+    /// Explicit values are honored for THIS call, and the options that are stored/persisted are
+    /// still stripped.
+    func testExplicitDebugValuesAreArmedForThisCallButNotStored() {
+        let explicit: [String: NSObject] = [
+            "configContent": "new" as NSString,
             "forcePacketFlowFallback": NSNumber(value: true),
             "injectTunnelFailureAfterSeconds": NSNumber(value: 5),
         ]
-        let persisted = ExtensionStartOptions.withoutDebugOptions(options)
-        let decoded = try ExtensionStartOptions.decode(ExtensionStartOptions.encode(persisted))
+        let armed = ExtensionStartOptions.explicitDebugOptions(explicit)
+        XCTAssertTrue(armed.forcePacketFlowFallback)
+        XCTAssertEqual(armed.injectTunnelFailureAfterSeconds, 5)
+
+        let effective = ExtensionStartOptions.resolve(explicit: explicit, persisted: ["systemProxyEnabled": NSNumber(value: true)])
         for key in debugKeys {
-            XCTAssertNil(decoded[key], "\(key) must not survive into the persisted snapshot")
+            XCTAssertNil(effective[key], "\(key) must not be stored or persisted")
         }
-        XCTAssertEqual(decoded["configContent"] as? String, "x")
-        XCTAssertEqual(decoded["requestID"] as? String, "r1")
+        let decoded = try? ExtensionStartOptions.decode(ExtensionStartOptions.encode(effective))
+        for key in debugKeys {
+            XCTAssertNil(decoded?[key], "\(key) must not survive the persisted snapshot")
+        }
     }
 
-    /// A snapshot written by an older build may still contain the keys. Reading it scrubs them, and
-    /// the next write cannot put them back.
-    func testAnOldSnapshotIsScrubbedWhenRead() throws {
-        let oldSnapshot = try ExtensionStartOptions.encode([
+    /// An explicit dictionary without `configContent` merges over the snapshot (the old behaviour)
+    /// and the merge itself strips both sides.
+    func testExplicitOptionsMergeOverTheSnapshotWithBothSidesStripped() throws {
+        let persisted = try ExtensionStartOptions.decode(ExtensionStartOptions.encode([
             "configContent": "old" as NSString,
-            "injectTunnelFailureAfterSeconds": NSNumber(value: 30),
-        ])
-        let scrubbed = ExtensionStartOptions.withoutDebugOptions(try ExtensionStartOptions.decode(oldSnapshot))
-        XCTAssertNil(scrubbed["injectTunnelFailureAfterSeconds"])
-        let rewritten = try ExtensionStartOptions.decode(ExtensionStartOptions.encode(scrubbed))
-        XCTAssertNil(rewritten["injectTunnelFailureAfterSeconds"])
-    }
-
-    func testOrdinaryOptionsAreReturnedUnchanged() {
-        let options: [String: NSObject] = [
-            "configContent": "x" as NSString,
             "systemProxyEnabled": NSNumber(value: true),
+            "forcePacketFlowFallback": NSNumber(value: true),
+        ]))
+        let explicit: [String: NSObject] = [
+            "systemProxyEnabled": NSNumber(value: false),
+            "injectTunnelFailureAfterSeconds": NSNumber(value: 9),
         ]
-        let filtered = ExtensionStartOptions.withoutDebugOptions(options)
-        XCTAssertEqual(filtered.count, options.count)
-        XCTAssertEqual(filtered["configContent"] as? String, "x")
-        XCTAssertEqual((filtered["systemProxyEnabled"] as? NSNumber)?.boolValue, true)
+        let effective = ExtensionStartOptions.resolve(explicit: explicit, persisted: persisted)
+        XCTAssertEqual(effective["configContent"] as? String, "old")
+        XCTAssertEqual((effective["systemProxyEnabled"] as? NSNumber)?.boolValue, false, "explicit wins")
+        for key in debugKeys {
+            XCTAssertNil(effective[key])
+        }
     }
 
     func testStrippingIsIdempotentAndKeepsAnEmptyDictionaryEmpty() {

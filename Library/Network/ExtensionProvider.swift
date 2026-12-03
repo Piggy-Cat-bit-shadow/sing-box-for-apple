@@ -233,12 +233,14 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             return nil
         }
         let data = try Data(contentsOf: startOptionsURL)
-        return try ExtensionStartOptions.decode(data)
+        // HK-P2-03-R2: a snapshot written before the Debug keys were stripped may still carry one.
+        // Scrub it at the read boundary, before anything can merge or read it.
+        return ExtensionStartOptions.withoutDebugOptions(try ExtensionStartOptions.decode(data))
     }
 
     private func resolveStartOptions(_ startOptions: [String: NSObject]?) throws -> [String: NSObject] {
         if let startOptions, startOptions["configContent"] as? String != nil {
-            return startOptions
+            return ExtensionStartOptions.resolve(explicit: startOptions, persisted: nil)
         }
         let persistedOptions: [String: NSObject]?
         do {
@@ -247,10 +249,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             throw ExtensionStartupError("(packet-tunnel) error: load start options: \(error.localizedDescription)")
         }
         if let persistedOptions {
-            if let startOptions {
-                return persistedOptions.merging(startOptions) { _, new in new }
-            }
-            return persistedOptions
+            return ExtensionStartOptions.resolve(explicit: startOptions, persisted: persistedOptions)
         }
         throw ExtensionStartupError("(packet-tunnel) error: missing start options")
     }
@@ -324,16 +323,16 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             }
         #endif
 
-        var effectiveOptions = try resolveStartOptions(startOptions)
-        // HK-P2-03: the two Debug acceptance options are consumed from THIS call's options only.
-        // They are removed from the dictionary before it is stored or persisted, so a later
-        // `startTunnel(options: nil)` reads a snapshot that cannot re-arm them.
+        // HK-P2-03-R2: the Debug acceptance values are read from THIS call's explicit options,
+        // before and independently of resolution. `resolveStartOptions` strips both the explicit
+        // and the persisted side before merging, so a snapshot written by an older build can never
+        // supply a value here or become effective below.
         #if DEBUG
-            let debugOptions = ExtensionStartOptions.debugOptions(in: effectiveOptions)
+            let debugOptions = ExtensionStartOptions.explicitDebugOptions(startOptions)
         #else
             let debugOptions = ExtensionStartOptions.DebugOptions()
         #endif
-        effectiveOptions = ExtensionStartOptions.withoutDebugOptions(effectiveOptions)
+        let effectiveOptions = try resolveStartOptions(startOptions)
         debugForcePacketFlowFallback = debugOptions.forcePacketFlowFallback
         try applyStartOptions(effectiveOptions)
         if effectiveOptions["configContent"] == nil {
@@ -397,7 +396,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // per interface the platform object is passed as, so a conformance added later is
         // invisible through the `LibboxPlatformInterfaceProtocol` value.
         let reporter = TunFailureReporter(provider: self, session: failureSession)
-        commandServer?.setTunFailureReporter(reporter)
+        commandServer?.setTunFailureGenerationReporter(reporter)
         tunFailureReporter = reporter
         #if DEBUG
             // Device acceptance: there is no product way to make the core fail a TUN on demand, so
@@ -559,10 +558,12 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     /// The report may arrive on a core goroutine, so the decision is taken under the gate's lock
     /// and the NetworkExtension call is made after it is released. Only `.cancel` reaches
     /// `cancelTunnelWithError`; every other outcome is a log line, because a stop the user asked
-    /// for must not surface as a failure.
-    func handleTunnelFailure(session: UInt64, source: String, reason: String) {
+    /// for must not surface as a failure. The generation is the one libbox's claim accepted: a
+    /// callback delayed past a rebuild carries the old number and is dropped here instead of
+    /// consuming the rebuilt service's one report (HK-P1-03-R3).
+    func handleTunnelFailure(session: UInt64, generation: Int64, source: String, reason: String) {
         applyTunnelFailureDecision(
-            tunnelFailureGate.decideCoreReport(session: session),
+            tunnelFailureGate.decideCoreReport(session: session, generation: generation),
             source: source,
             reason: reason
         )
@@ -596,7 +597,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         case .dropStaleSession:
             writeMessage("(packet-tunnel) ignored a tunnel failure from an earlier session (\(source)): \(reason)", level: .debug)
         case .dropStaleGeneration:
-            writeMessage("(packet-tunnel) ignored a tunnel failure from a replaced PacketFlow bridge (\(source)): \(reason)", level: .debug)
+            writeMessage("(packet-tunnel) ignored a tunnel failure from a replaced tunnel generation (\(source)): \(reason)", level: .debug)
         case .dropStopping:
             writeMessage("(packet-tunnel) tunnel failure during an active stop, not cancelled (\(source)): \(reason)", level: .debug)
         case .dropAlreadyReported:
@@ -617,8 +618,12 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             writeMessage("(packet-tunnel) DEBUG: a tunnel failure will be injected in \(seconds)s", level: .warn)
             for attempt in 0 ..< 2 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + seconds + Double(attempt) * 0.1) { [weak self] in
-                    self?.handleTunnelFailure(
+                    guard let self else { return }
+                    // The injection stands in for a core report from the TUN running now, so it
+                    // carries the generation libbox published for it.
+                    self.handleTunnelFailure(
                         session: session,
+                        generation: self.commandServer?.currentTunnelGeneration() ?? 0,
                         source: "injected",
                         reason: "debug injection \(attempt + 1)"
                     )
@@ -772,12 +777,6 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         do {
             try withServiceLifecycleLock {
                 generation = bumpServiceGeneration()
-                // The rebuilt service is live from here on. Re-arm the failure rule for the service
-                // instance that is about to run; without this, a rebuild's `stopService()` would
-                // silence the new TUN's reports for the rest of the session (HK-P1-03-R2).
-                if tunnelFailureGate.beginServiceRestart(ifStopTokenIs: stopToken) == nil {
-                    writeMessage("(packet-tunnel) a stop was requested before this start could re-arm the failure takeover; reports stay silent for this attempt", level: .debug)
-                }
                 // The request token reaches the kernel now. `applyServiceChangeReport(withRequest:)`
                 // echoes it in `report.requestId` and names the instance it left running, which is
                 // what the receipt carries back to the app. A kernel that predates the entry falls
@@ -835,6 +834,20 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 message: document.error ?? "(packet-tunnel) the configuration was not applied",
                 document: document
             )
+        }
+        // HK-P1-03-R3: the libbox generation is authoritative for "the TUN was replaced". A live
+        // reload (`unchanged`/`applied_live`) keeps the same number and the same one-report
+        // entitlement; a started/restarted apply - and a recovery that rebuilt the TUN - publishes
+        // the next number and resets the rule. Comparing the number also covers the case the
+        // status enum does not spell out, without re-arming on every successful apply.
+        let coreGeneration = commandServer.currentTunnelGeneration()
+        let reloadReplacedTheTun = tunnelFailureGate.currentCoreGeneration() != coreGeneration
+        if reloadReplacedTheTun, generation == currentServiceGeneration() {
+            if tunnelFailureGate.beginServiceRestart(ifStopTokenIs: stopToken, coreGeneration: coreGeneration) == nil {
+                writeMessage("(packet-tunnel) a stop was requested before this start could re-arm the failure takeover; reports stay silent for this attempt", level: .debug)
+            } else {
+                writeMessage("(packet-tunnel) failure takeover re-armed for tunnel generation \(coreGeneration)", level: .info)
+            }
         }
         #if os(iOS)
             // A tunnel that started but never asked the system to route through it is connected and
@@ -1489,11 +1502,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
 /// libbox's tunnel-failure reporter, wired to one provider session (HK-P1-03).
 ///
 /// libbox calls `reportTunFailure` on the goroutine that observed the engine exit, at most once
-/// per tunnel generation, and it has already dropped reports from generations that are no longer
-/// current. The session number captured here is the platform's half of that rule: a report that
-/// arrives after this session stopped, or after a newer session began, must not reach
-/// `cancelTunnelWithError`. The provider decides that; this object only carries the number.
-private final class TunFailureReporter: NSObject, LibboxTunFailureReporterProtocol {
+/// per tunnel generation. The session and the generation captured here are the platform's half of
+/// that rule: a report that arrives after this session stopped, after a newer session began, or
+/// for a TUN a rebuild replaced must not reach `cancelTunnelWithError`. The provider decides that;
+/// this object only carries the numbers libbox gives it.
+private final class TunFailureReporter: NSObject, LibboxTunFailureGenerationReporterProtocol {
     private weak var provider: ExtensionProvider?
     private let session: UInt64
 
@@ -1503,8 +1516,13 @@ private final class TunFailureReporter: NSObject, LibboxTunFailureReporterProtoc
         super.init()
     }
 
-    func reportTunFailure(_ reason: String?) {
+    func reportTunFailure(_ generation: Int64, reason: String?) {
         let reason = reason ?? String(localized: "the core reported a tunnel failure without a reason")
-        provider?.handleTunnelFailure(session: session, source: String(localized: "core"), reason: reason)
+        provider?.handleTunnelFailure(
+            session: session,
+            generation: generation,
+            source: String(localized: "core"),
+            reason: reason
+        )
     }
 }

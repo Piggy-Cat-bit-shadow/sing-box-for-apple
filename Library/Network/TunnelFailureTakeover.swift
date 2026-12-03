@@ -5,10 +5,10 @@ import Foundation
 /// # What reports, and why the platform still needs a rule
 ///
 /// The core reports the first unexpected exit of a TUN stack through
-/// `LibboxTunFailureReporterProtocol.ReportTunFailure`. The Go side already guarantees that a
-/// report belongs to the currently published tunnel generation and that one generation produces
-/// at most one report (`tunnelGeneration.claim`). What the Go side cannot see is the platform's
-/// own lifecycle:
+/// `LibboxTunFailureGenerationReporterProtocol.ReportTunFailure`. The Go side already guarantees
+/// that a report belongs to the currently published tunnel generation and that one generation
+/// produces at most one report (`tunnelGeneration.claim`). What the Go side cannot see is the
+/// platform's own lifecycle:
 ///
 ///   * a report can still be in flight when the user (or the system) stops the tunnel. Cancelling
 ///     the session then would turn an orderly stop into a reported failure, and the system would
@@ -19,18 +19,24 @@ import Foundation
 ///     session** (`performApply(reinstallsPlatformSettings: true)`). The rebuilt service is live
 ///     and must be able to report once; a session-wide "stopping" latch would silence it forever
 ///     (the HK-P1-03-R2 counterexample);
+///   * the Go claim releases the generation lock before it calls the reporter, so a callback
+///     claimed for the old TUN can be delivered after the rebuild reopened a new one. That old
+///     callback must not consume the new service's one report (HK-P1-03-R3). The generation the
+///     claim accepted travels with the callback, and this rule compares it with the generation the
+///     platform adopted for the TUN that is running now;
 ///   * a platform PacketFlow bridge is created per TUN open. A bridge left over from an earlier
 ///     open must not cancel the one that replaced it.
 ///
-/// # The rule
-///
-/// Three identities, each with one job:
+/// # The identities
 ///
 ///   * `session` - allocated by `beginSession()` for one NetworkExtension session. A report that
 ///     names an older session is stale.
-///   * `serviceGeneration` - re-armed by `beginServiceRestart` for the service instance that is
-///     about to run. That call is what a successful (or in-flight) rebuild uses to reopen the
-///     gate; it also resets "already reported", so the new service gets its own one report.
+///   * `serviceGeneration` - bumped by `beginServiceRestart` after an apply that actually
+///     reinstalled the TUN. That is also what resets "already reported": a live reload
+///     (`unchanged`/`applied_live`) keeps the same TUN and must not hand out a second report.
+///   * `coreGeneration` - the libbox tunnel generation the current service runs. The provider
+///     adopts it from `CommandServer.CurrentTunnelGeneration` right after the reinstall, and a
+///     core report carrying any other number is dropped before it can consume the entitlement.
 ///   * `platformGeneration` - allocated for each PacketFlow bridge and retired by every stop. The
 ///     Go layer filters stale tunnel generations itself, but a platform bridge is invisible to it,
 ///     so its own generation is checked here.
@@ -39,18 +45,13 @@ import Foundation
 /// generations, and returns the token a start attempt compares. If a stop arrived after the
 /// attempt captured its token, `beginServiceRestart` refuses to re-open the gate - the stop wins,
 /// and every report stays silent.
-///
-/// The rule is a value type with no platform imports, so the matrix - one report, duplicate and
-/// concurrent reports, a report after an active stop, a report from an old session or an old
-/// bridge, and **a successful rebuild followed by a new report** - is driven directly by
-/// `Tests/HakoTunnelTakeover`.
 public struct TunnelFailureTakeover {
     public enum Decision: Equatable {
         /// The first report of the live service: the tunnel may be cancelled with this reason.
         case cancel
         /// The report names a session that is no longer current. Nothing may happen.
         case dropStaleSession
-        /// The report comes from a platform bridge that a newer open replaced.
+        /// The report belongs to a tunnel that a rebuild replaced (core or platform generation).
         case dropStaleGeneration
         /// The service is stopping (or a stop is newer than the in-flight start). Active stops are
         /// silent by contract.
@@ -66,8 +67,11 @@ public struct TunnelFailureTakeover {
     /// every `beginServiceRestart`.
     public private(set) var serviceGeneration: UInt64 = 0
 
+    /// The libbox tunnel generation the current service runs, when the provider has adopted one.
+    public private(set) var coreGeneration: Int64?
+
     /// The PacketFlow bridge that is currently allowed to report. Bumped by `beginSession` and by
-    /// every `beginPlatformBridge`.
+    /// every `beginPlatformBridge`, and retired by every `beginStop`.
     public private(set) var platformGeneration: UInt64 = 0
 
     /// Incremented by every `beginStop`. A start attempt captures it before it begins and refuses
@@ -83,6 +87,7 @@ public struct TunnelFailureTakeover {
     public mutating func beginSession() -> UInt64 {
         session &+= 1
         serviceGeneration &+= 1
+        coreGeneration = nil
         platformGeneration &+= 1
         stopToken &+= 1
         isStopping = false
@@ -106,7 +111,11 @@ public struct TunnelFailureTakeover {
         return stopToken
     }
 
-    /// Re-arms the rule for a service instance that is about to replace the stopped one.
+    /// Re-arms the rule for a service instance that has just replaced the stopped one.
+    ///
+    /// The provider calls this **after** the apply result says the TUN was actually reinstalled,
+    /// and passes the libbox generation that apply published. A live reload never reaches here, so
+    /// the same TUN keeps its one report.
     ///
     /// - Parameter expectedStopToken: the `stopToken` the caller read when its start attempt
     ///   began. If a stop has been requested since, the stop is newer than the attempt: the gate
@@ -114,11 +123,14 @@ public struct TunnelFailureTakeover {
     ///   from re-opening a gate a concurrent stop just closed.
     /// - Returns: the new service generation, or nil when the attempt was superseded by a stop.
     @discardableResult
-    public mutating func beginServiceRestart(ifStopTokenIs expectedStopToken: UInt64) -> UInt64? {
+    public mutating func beginServiceRestart(ifStopTokenIs expectedStopToken: UInt64,
+                                             coreGeneration: Int64) -> UInt64?
+    {
         guard expectedStopToken == stopToken else {
             return nil
         }
         serviceGeneration &+= 1
+        self.coreGeneration = coreGeneration
         isStopping = false
         hasReported = false
         return serviceGeneration
@@ -130,16 +142,33 @@ public struct TunnelFailureTakeover {
         return platformGeneration
     }
 
-    /// A report from the libbox reporter.
+    /// A report from the libbox reporter, carrying the generation its claim accepted.
     ///
-    /// Go has already dropped reports from replaced tunnel generations
-    /// (`tunnelGeneration.claim`), so this path checks the session and the stop state; the
-    /// generation filter for the platform's own bridge lives in `decidePlatformReport`.
-    public mutating func decideCoreReport(session reportedSession: UInt64) -> Decision {
+    /// A number that is not the current one belongs to a TUN that a rebuild replaced. It is
+    /// dropped before the duplicate check, so it cannot consume the replacement's one report.
+    /// When the provider has not adopted a generation yet (the first apply of a session), the
+    /// first report's generation becomes the current one: there is no earlier TUN in that session
+    /// that it could be confused with.
+    public mutating func decideCoreReport(session reportedSession: UInt64,
+                                          generation reportedGeneration: Int64) -> Decision
+    {
         guard reportedSession == session else {
             return .dropStaleSession
         }
-        return decideLiveReport()
+        if isStopping {
+            return .dropStopping
+        }
+        if let coreGeneration, coreGeneration != reportedGeneration {
+            return .dropStaleGeneration
+        }
+        if hasReported {
+            return .dropAlreadyReported
+        }
+        if coreGeneration == nil {
+            coreGeneration = reportedGeneration
+        }
+        hasReported = true
+        return .cancel
     }
 
     /// A report from a platform PacketFlow bridge, which the Go layer cannot see.
@@ -162,9 +191,6 @@ public struct TunnelFailureTakeover {
     }
 
     private mutating func decideLiveReport() -> Decision {
-        if isStopping {
-            return .dropStopping
-        }
         if hasReported {
             return .dropAlreadyReported
         }
@@ -204,10 +230,12 @@ public final class TunnelFailureGate {
         return takeover.stopToken
     }
 
-    public func beginServiceRestart(ifStopTokenIs expectedStopToken: UInt64) -> UInt64? {
+    public func beginServiceRestart(ifStopTokenIs expectedStopToken: UInt64,
+                                    coreGeneration: Int64) -> UInt64?
+    {
         lock.lock()
         defer { lock.unlock() }
-        return takeover.beginServiceRestart(ifStopTokenIs: expectedStopToken)
+        return takeover.beginServiceRestart(ifStopTokenIs: expectedStopToken, coreGeneration: coreGeneration)
     }
 
     public func beginPlatformBridgeGeneration() -> UInt64 {
@@ -216,10 +244,10 @@ public final class TunnelFailureGate {
         return takeover.beginPlatformBridge()
     }
 
-    public func decideCoreReport(session: UInt64) -> TunnelFailureTakeover.Decision {
+    public func decideCoreReport(session: UInt64, generation: Int64) -> TunnelFailureTakeover.Decision {
         lock.lock()
         defer { lock.unlock() }
-        return takeover.decideCoreReport(session: session)
+        return takeover.decideCoreReport(session: session, generation: generation)
     }
 
     public func decidePlatformReport(session: UInt64,
@@ -228,6 +256,16 @@ public final class TunnelFailureGate {
         lock.lock()
         defer { lock.unlock() }
         return takeover.decidePlatformReport(session: session, generation: generation)
+    }
+
+    /// The libbox generation the current service runs, when the provider has adopted one.
+    ///
+    /// `nil` means "not adopted yet": the first core report of the session is allowed to adopt its
+    /// number. After the initial start this is always non-nil.
+    public func currentCoreGeneration() -> Int64? {
+        lock.lock()
+        defer { lock.unlock() }
+        return takeover.coreGeneration
     }
 
     /// The session a resource created now belongs to.
