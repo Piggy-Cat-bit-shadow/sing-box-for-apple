@@ -28,6 +28,7 @@ command_package="$root/Tests/HakoCommandSubscription"
 contract_package="$root/Tests/HakoConfigurationOwnership"
 diagnostics_package="$root/Tests/HakoDiagnosticsCost"
 display_package="$root/Tests/URLTestDisplay"
+takeover_package="$root/Tests/HakoTunnelTakeover"
 
 core=(
     "Library/Network/SubscriptionInfo.swift"
@@ -88,6 +89,14 @@ diagnostics=(
 display=(
     "Library/Network/URLTestResult.swift"
 )
+#: The Hako TUN takeover rules: what a core tunnel-failure report may do to the current session
+#: (HK-P1-03), and the PacketFlow fallback's frame format, queue budget, bounded backoff and errno
+#: classification (HK-P1-04). All are Foundation-only value types, so they compile into their own
+#: package - see `Tests/HakoTunnelTakeover/Package.swift` for why the Darwin pumps are not here.
+takeover=(
+    "Library/Network/TunnelFailureTakeover.swift"
+    "Library/Network/PacketFlowPolicy.swift"
+)
 contract=(
     "Library/Network/CommandScope.swift"
     "Library/Network/ExtensionApplyReceipt.swift"
@@ -142,5 +151,8 @@ done
 for source in "${display[@]}"; do
     link "$source" "$display_package/Sources/Display/$(basename "$source")"
 done
+for source in "${takeover[@]}"; do
+    link "$source" "$takeover_package/Sources/Policy/$(basename "$source")"
+done
 
-echo "linked ${#core[@]} core, ${#profile[@]} profile, ${#policy[@]} screen-state policy, ${#startup[@]} interface-startup policy, ${#command[@]} command-subscription policy, ${#contract[@]} configuration-ownership, ${#diagnostics[@]} diagnostics-cost and ${#display[@]} URL-test display source(s) into the test packages"
+echo "linked ${#core[@]} core, ${#profile[@]} profile, ${#policy[@]} screen-state policy, ${#startup[@]} interface-startup policy, ${#command[@]} command-subscription policy, ${#contract[@]} configuration-ownership, ${#diagnostics[@]} diagnostics-cost, ${#display[@]} URL-test display and ${#takeover[@]} tunnel-takeover source(s) into the test packages"
