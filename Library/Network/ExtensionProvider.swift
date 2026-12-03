@@ -17,6 +17,28 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     public var tunnelOptions: [String: NSObject]?
     private var startOptionsURL: URL?
 
+    /// Decides what a core failure report may do to this tunnel session (HK-P1-03).
+    ///
+    /// libbox calls the reporter at most once per tunnel generation, but the platform owns two
+    /// things the Go side cannot see: whether the session is stopping, and whether the report
+    /// belongs to a session this provider has already left. Both are decided here before
+    /// `cancelTunnelWithError` is allowed to run. See `TunnelFailureTakeover` for the rule.
+    private let tunnelFailureGate = TunnelFailureGate()
+
+    /// The reporter handed to libbox for the current session.
+    ///
+    /// Retained here as well as inside the Go proxy so the Swift object cannot be collected while
+    /// the command server is still able to call it.
+    private var tunFailureReporter: TunFailureReporter?
+
+    /// The PacketFlow fallback transport, when the direct descriptor probes both failed (HK-P1-04).
+    ///
+    /// Owned by the provider, not the platform interface, because the stop order is the provider's:
+    /// the core closes its device first and this pump second. Guarded because `openTun` runs on a
+    /// core goroutine while `stopService` can arrive from another.
+    private let packetFlowBridgeLock = NSLock()
+    private var packetFlowBridge: PacketFlowBridge?
+
     /// Identifies this tunnel SESSION, not this process.
     ///
     /// A reload keeps it - the TUN, the Box and the process are the same. A new session gets a new
@@ -255,6 +277,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // A new tunnel session, even when the platform reuses this provider instance.
         tunnelSessionID = UUID().uuidString
         appliedPlatformSettings = nil
+        // Re-arm the failure rule before anything can fail, and make sure no pump from the
+        // previous session is still running. A start that is itself superseded bumps the session
+        // again, so its reporter can no longer cancel the newer one.
+        let failureSession = tunnelFailureGate.beginSession()
+        stopPacketFlowBridge()
 
         let basePath: String
         let workingPath: String
@@ -345,6 +372,15 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         if let error {
             throw ExtensionStartupError("(packet-tunnel): create command server error: \(error.localizedDescription)")
         }
+        // The reporter is attached BEFORE the server starts serving: `commandServer.start()` is
+        // the only call in this start that can open the TUN, and an engine that fails during the
+        // first apply must already have somewhere to report. It is attached explicitly rather
+        // than inferred from the platform interface because gomobile materialises one proxy type
+        // per interface the platform object is passed as, so a conformance added later is
+        // invisible through the `LibboxPlatformInterfaceProtocol` value.
+        let reporter = TunFailureReporter(provider: self, session: failureSession)
+        commandServer?.setTunFailureReporter(reporter)
+        tunFailureReporter = reporter
 
         #if os(iOS)
             // The App Group is what lets this process and the app share a container. A re-signed
@@ -462,12 +498,75 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         stopService()
         commandServer?.close()
         commandServer = nil
+        tunFailureReporter = nil
     }
 
     func writeMessage(_ message: String, level: LogLevel = .error) {
         if let commandServer {
             commandServer.writeMessage(Int32(level.rawValue), message: message)
         }
+    }
+
+    // MARK: - Tunnel failure takeover (HK-P1-03)
+
+    /// The session a resource created right now belongs to.
+    ///
+    /// The PacketFlow bridge captures this when it starts, so a bridge left over from an earlier
+    /// session cannot cancel the one that is current when its failure arrives.
+    var currentTunnelFailureSession: UInt64 {
+        tunnelFailureGate.currentSession()
+    }
+
+    /// Applies the session rule to one report from libbox (or from the platform's own bridge).
+    ///
+    /// The report may arrive on a core goroutine, so the decision is taken under the gate's lock
+    /// and the NetworkExtension call is made after it is released. Only `.cancel` reaches
+    /// `cancelTunnelWithError`; every other outcome is a log line, because a stop the user asked
+    /// for must not surface as a failure.
+    func handleTunnelFailure(session: UInt64, source: String, reason: String) {
+        switch tunnelFailureGate.decide(session: session) {
+        case .cancel:
+            let headline = String(localized: "The VPN tunnel stopped unexpectedly")
+            let message = "\(headline) (\(source)): \(reason)"
+            writeMessage("(packet-tunnel) \(message)", level: .error)
+            Self.logger.error("tunnel failure: \(message, privacy: .public)")
+            // The system shows this error in the VPN settings and the app can read it from
+            // `NEVPNConnection`; the log line above is the same fact for the in-app log. The
+            // tunnel is NOT restarted here: the next start is the existing On-Demand policy.
+            cancelTunnelWithError(NSError(domain: "ExtensionProvider", code: -1, userInfo: [
+                NSLocalizedDescriptionKey: message,
+            ]))
+        case .dropStaleSession:
+            writeMessage("(packet-tunnel) ignored a tunnel failure from an earlier session (\(source)): \(reason)", level: .debug)
+        case .dropStopping:
+            writeMessage("(packet-tunnel) tunnel failure during an active stop, not cancelled (\(source)): \(reason)", level: .debug)
+        case .dropAlreadyReported:
+            writeMessage("(packet-tunnel) ignored a duplicate tunnel failure (\(source)): \(reason)", level: .debug)
+        }
+    }
+
+    // MARK: - PacketFlow fallback (HK-P1-04)
+
+    /// Takes ownership of the fallback transport started by `openTun`.
+    ///
+    /// A previous bridge is stopped first: a reload that reopens the TUN creates a new pump, and
+    /// two pumps reading the same `NEPacketTunnelFlow` would split the system's packets between
+    /// them.
+    func adoptPacketFlowBridge(_ bridge: PacketFlowBridge) {
+        packetFlowBridgeLock.lock()
+        let previous = packetFlowBridge
+        packetFlowBridge = bridge
+        packetFlowBridgeLock.unlock()
+        previous?.stop()
+    }
+
+    /// Stops and releases the fallback transport. Idempotent and safe when none was started.
+    func stopPacketFlowBridge() {
+        packetFlowBridgeLock.lock()
+        let bridge = packetFlowBridge
+        packetFlowBridge = nil
+        packetFlowBridgeLock.unlock()
+        bridge?.stop()
     }
 
     /// Runs `body` with the lifecycle lock held, and nothing else. Keeping this a function rather
@@ -740,6 +839,10 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     /// without the lifecycle lock held, so the documented order (lifecycle -> generation) holds; the
     /// two are never nested in the other direction.
     private func performStopService(waitingAtMost timeout: TimeInterval?) {
+        // An active stop is silent by contract (HK-P1-03). Marking it first is what makes a
+        // failure report that races the stop a no-op; without it a report already inside the
+        // provider would cancel a tunnel the user is deliberately closing.
+        tunnelFailureGate.beginStop()
         _ = bumpServiceGeneration()
 
         var acquired: Bool
@@ -752,6 +855,9 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         guard acquired else {
             platformInterface.retireInterfaceMonitor()
             writeMessage("(packet-tunnel) stop service: a service change is still in flight; the teardown proceeded without the exclusive stop")
+            // The core's own close is skipped above, so the pump must not be left running: the
+            // bridge's peer end would stay open with nobody consuming it.
+            stopPacketFlowBridge()
             return
         }
         defer { serviceLifecycleLock.unlock() }
@@ -760,6 +866,10 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         } catch {
             writeMessage("(packet-tunnel) stop service: \(error.localizedDescription)")
         }
+        // Order is load-bearing: the core closes its device (and therefore its end of the
+        // socketpair) first, and the platform pump second. The reverse order makes a normal stop
+        // look like a transport failure to the Go bridge.
+        stopPacketFlowBridge()
         platformInterface.reset()
     }
 
@@ -1278,5 +1388,28 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         #if os(iOS)
             screenStateObserver?.resync()
         #endif
+    }
+}
+
+/// libbox's tunnel-failure reporter, wired to one provider session (HK-P1-03).
+///
+/// libbox calls `reportTunFailure` on the goroutine that observed the engine exit, at most once
+/// per tunnel generation, and it has already dropped reports from generations that are no longer
+/// current. The session number captured here is the platform's half of that rule: a report that
+/// arrives after this session stopped, or after a newer session began, must not reach
+/// `cancelTunnelWithError`. The provider decides that; this object only carries the number.
+private final class TunFailureReporter: NSObject, LibboxTunFailureReporterProtocol {
+    private weak var provider: ExtensionProvider?
+    private let session: UInt64
+
+    init(provider: ExtensionProvider, session: UInt64) {
+        self.provider = provider
+        self.session = session
+        super.init()
+    }
+
+    func reportTunFailure(_ reason: String?) {
+        let reason = reason ?? String(localized: "the core reported a tunnel failure without a reason")
+        provider?.handleTunnelFailure(session: session, source: String(localized: "core"), reason: reason)
     }
 }

@@ -316,16 +316,94 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         Self.markTunnelNetworkSettingsApplied()
         logInstalledSettings(settings, autoRoute: options.getAutoRoute(), prefs: prefs)
 
-        if let tunFd = tunnel.packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32 {
-            ret0_.pointee = tunFd
-            return
+        // Direct transport first. A real utun descriptor is what the core has always consumed and
+        // it is the only transport with no platform pumping cost, so both probes run before the
+        // fallback is even considered. They are probes for a descriptor, not configuration
+        // attempts: a utun whose batch options are refused is still a utun, and the Go side
+        // degrades that in place instead of asking for a bridge.
+        //
+        // `forcePacketFlowFallback` is a Debug-only start option used to verify the fallback on a
+        // device whose probes succeed; Release builds ignore it and keep the priority below.
+        let forcedFallback = Self.forcesPacketFlowFallback(tunnel.tunnelOptions)
+        if !forcedFallback {
+            if let tunFd = tunnel.packetFlow.value(forKeyPath: "socket.fileDescriptor") as? Int32 {
+                ret0_.pointee = tunFd
+                return
+            }
+
+            let tunFdFromLoop = LibboxGetTunnelFileDescriptor()
+            if tunFdFromLoop != -1 {
+                ret0_.pointee = tunFdFromLoop
+                return
+            }
+        } else {
+            tunnel.writeMessage("(packet-tunnel) PacketFlow fallback forced by the start option; both direct probes are skipped", level: .warn)
         }
 
-        let tunFdFromLoop = LibboxGetTunnelFileDescriptor()
-        if tunFdFromLoop != -1 {
-            ret0_.pointee = tunFdFromLoop
-        } else {
-            throw NSError(domain: "ExtensionPlatformInterface", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Missing file descriptor")])
+        // Both probes failed, so this platform cannot hand over a utun descriptor. Before this
+        // branch existed the start died here with "Missing file descriptor"; the Go side has had
+        // a classification for the socketpair transport since T07 and no Swift producer for it.
+        // The fallback is decided in place, in the same start: the settings installed above
+        // (routes, DNS, proxy, MTU) apply to the bridge exactly as they would to a utun.
+        let declaredMTU = Int(options.getMTU())
+        let fallbackMTU = settings.mtu?.intValue ?? (declaredMTU > 0 ? declaredMTU : Self.hotspotBridgeMTU)
+        try openPacketFlowFallback(mtu: fallbackMTU, ret0_)
+    }
+
+    /// Whether a Debug build was asked to exercise the fallback even though a direct descriptor
+    /// might exist.
+    ///
+    /// The only way to prove the fallback branch end to end on a device whose private KVC probe
+    /// succeeds is to skip both probes deliberately. The switch is compiled out of Release: a
+    /// shipping build must keep the real priority, and the fallback stays what it is - the answer
+    /// to a platform that cannot hand over a utun.
+    private static func forcesPacketFlowFallback(_ options: [String: NSObject]?) -> Bool {
+        #if DEBUG
+            return (options?["forcePacketFlowFallback"] as? NSNumber)?.boolValue ?? false
+        #else
+            return false
+        #endif
+    }
+
+    /// Starts the PacketFlow fallback transport and answers with the core end of its socketpair.
+    ///
+    /// The socketpair is created by `PacketFlowBridge`; this method only decides when that is
+    /// allowed (after both direct probes failed) and who owns the report. The bridge's failure
+    /// callback carries the session the bridge was created for, so a pump left over from an
+    /// earlier session cannot cancel the current one, and an active stop stays silent - the same
+    /// rule libbox's own reporter goes through.
+    ///
+    /// A failure to create the socketpair is reported as the original `Missing file descriptor`
+    /// error plus the bridge's reason: the user-visible outcome is the same failed start, and the
+    /// log says which half failed.
+    private func openPacketFlowFallback(mtu: Int, _ ret0_: UnsafeMutablePointer<Int32>) throws {
+        let session = tunnel.currentTunnelFailureSession
+        let bridge = PacketFlowBridge(
+            packetFlow: tunnel.packetFlow,
+            mtu: mtu,
+            onFailure: { [weak self] reason in
+                self?.tunnel.handleTunnelFailure(
+                    session: session,
+                    source: String(localized: "PacketFlow fallback"),
+                    reason: reason
+                )
+            },
+            logLine: { [weak self] line in
+                self?.tunnel.writeMessage(line, level: .warn)
+            }
+        )
+        do {
+            let coreFileDescriptor = try bridge.start()
+            tunnel.adoptPacketFlowBridge(bridge)
+            ret0_.pointee = coreFileDescriptor
+            tunnel.writeMessage(
+                "(packet-tunnel) no direct tunnel descriptor was available; the PacketFlow fallback is carrying traffic (mtu \(mtu))",
+                level: .warn
+            )
+        } catch {
+            throw NSError(domain: "ExtensionPlatformInterface", code: 0, userInfo: [
+                NSLocalizedDescriptionKey: "\(String(localized: "Missing file descriptor")): \(error.localizedDescription)",
+            ])
         }
     }
 
