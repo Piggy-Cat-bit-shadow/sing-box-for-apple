@@ -562,11 +562,21 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     /// callback delayed past a rebuild carries the old number and is dropped here instead of
     /// consuming the rebuilt service's one report (HK-P1-03-R3).
     func handleTunnelFailure(session: UInt64, generation: Int64, source: String, reason: String) {
-        applyTunnelFailureDecision(
-            tunnelFailureGate.decideCoreReport(session: session, generation: generation),
+        let decision = tunnelFailureGate.decideCoreReport(
+            session: session,
+            generation: generation,
             source: source,
             reason: reason
         )
+        if decision == .deferred {
+            // The apply has not adopted the generation it publishes yet, so this report cannot be
+            // judged now: the generation it names may be the one the apply is replacing, and the
+            // platform has no way to tell until the apply returns. It is judged then
+            // (`closeFailureApplyWindow`), where an old number is stale by construction.
+            writeMessage("(packet-tunnel) a tunnel failure arrived during an apply; it is judged after the apply adopts its generation (\(source)): \(reason)", level: .debug)
+            return
+        }
+        applyTunnelFailureDecision(decision, source: source, reason: reason)
     }
 
     /// A report from the platform's own PacketFlow bridge.
@@ -602,6 +612,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             writeMessage("(packet-tunnel) tunnel failure during an active stop, not cancelled (\(source)): \(reason)", level: .debug)
         case .dropAlreadyReported:
             writeMessage("(packet-tunnel) ignored a duplicate tunnel failure (\(source)): \(reason)", level: .debug)
+        case .deferred:
+            // `handleTunnelFailure` intercepts a deferred report before this point: it is judged by
+            // `closeFailureApplyWindow` once the apply has adopted a generation. Reaching here
+            // would mean that intercept was bypassed, so the report is logged and not acted on.
+            writeMessage("(packet-tunnel) a deferred tunnel failure reached the decision path with no apply to judge it (\(source)): \(reason)", level: .debug)
         }
     }
 
@@ -774,6 +789,25 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // session-wide stop latch must be re-opened for the rebuilt service - but only if no stop
         // is newer than this attempt (the token check below).
         let stopToken = tunnelFailureGate.currentStopToken()
+        // HK-P1-03-R3: open the deferral window before the core can publish a replacement. The
+        // window closes only after this attempt has adopted the generation that apply published -
+        // or has ended without one - so a report that lands in between is judged against the new
+        // generation instead of the number the rebuild replaced. Without this, the publish inside
+        // the core and the platform's adoption of its number are two separate instants, and a
+        // delayed report was allowed to cancel the tunnel in the gap between them.
+        tunnelFailureGate.beginApply()
+        var failureApplyWindowIsOpen = true
+        func closeFailureApplyWindow() {
+            guard failureApplyWindowIsOpen else {
+                return
+            }
+            failureApplyWindowIsOpen = false
+            tunnelFailureGate.endApply()
+            for held in tunnelFailureGate.drainDeferredCoreReports() {
+                applyTunnelFailureDecision(held.decision, source: held.source, reason: held.reason)
+            }
+        }
+        defer { closeFailureApplyWindow() }
         do {
             try withServiceLifecycleLock {
                 generation = bumpServiceGeneration()
@@ -849,6 +883,9 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 writeMessage("(packet-tunnel) failure takeover re-armed for tunnel generation \(coreGeneration)", level: .info)
             }
         }
+        // The generation is adopted (or the stop won): a report held during the apply can now be
+        // judged against the number that is actually running.
+        closeFailureApplyWindow()
         #if os(iOS)
             // A tunnel that started but never asked the system to route through it is connected and
             // carries nothing, and nothing reports it: the NE session stays up, the start call

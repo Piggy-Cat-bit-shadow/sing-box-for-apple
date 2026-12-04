@@ -45,6 +45,16 @@ import Foundation
 /// generations, and returns the token a start attempt compares. If a stop arrived after the
 /// attempt captured its token, `beginServiceRestart` refuses to re-open the gate - the stop wins,
 /// and every report stays silent.
+///
+/// # Applying is a window, not an instant
+///
+/// The core publishes a replacement generation inside the apply, but the platform learns its
+/// number only when the apply returns. A report that arrives in between would be judged against
+/// the generation the rebuild is replacing, so it would cancel the tunnel that is replacing it -
+/// the exact failure this rule exists to prevent, moved from "after adoption" to "before
+/// adoption". `beginApply()`/`endApply()` bracket that window and hold core reports until the
+/// adopted number is known; `drainDeferredCoreReports()` then applies them, where the replaced
+/// generation is stale by construction.
 public struct TunnelFailureTakeover {
     public enum Decision: Equatable {
         /// The first report of the live service: the tunnel may be cancelled with this reason.
@@ -58,6 +68,10 @@ public struct TunnelFailureTakeover {
         case dropStopping
         /// The live service already cancelled the tunnel with a reason.
         case dropAlreadyReported
+        /// The report arrived while an apply was in flight. The verdict waits for the apply to
+        /// adopt (or keep) a generation, because only then is the report's generation known to be
+        /// stale or current. The provider evaluates it again through `drainDeferredCoreReports()`.
+        case deferred
     }
 
     /// The identifier of the current session. Zero means "no session has begun yet".
@@ -80,6 +94,19 @@ public struct TunnelFailureTakeover {
 
     private var isStopping = true
     private var hasReported = false
+
+    /// True from the moment an apply begins until it has adopted the generation that apply
+    /// published (or has ended without one).
+    ///
+    /// The publish inside the core is not visible here: the provider learns the new generation only
+    /// after the apply call returns. A report that arrives in between must not be judged against
+    /// the generation the platform has adopted so far, because that one is about to be replaced.
+    /// Reports that arrive while this is true are held and judged once the window closes.
+    private var isApplying = false
+
+    /// The reports held while `isApplying` is true. At most one per generation: `claim` already
+    /// guarantees one report per generation, and a repeated entry would only repeat the verdict.
+    private var deferredCoreReports: [(session: UInt64, generation: Int64, source: String, reason: String)] = []
 
     public init() {}
 
@@ -142,6 +169,23 @@ public struct TunnelFailureTakeover {
         return platformGeneration
     }
 
+    /// Opens the deferral window for one apply.
+    ///
+    /// The provider calls this before it asks the core to apply a document and closes it with
+    /// `endApply()` after the generation that apply published has been adopted. The window is
+    /// what makes the publish inside the core and the platform's adoption of its number one
+    /// ordered decision: a report that lands between them cannot be judged against the generation
+    /// the rebuild is replacing.
+    public mutating func beginApply() {
+        isApplying = true
+    }
+
+    /// Closes the deferral window; the provider calls it after adopting the apply's generation or
+    /// after an apply that ended without publishing one.
+    public mutating func endApply() {
+        isApplying = false
+    }
+
     /// A report from the libbox reporter, carrying the generation its claim accepted.
     ///
     /// A number that is not the current one belongs to a TUN that a rebuild replaced. It is
@@ -149,8 +193,50 @@ public struct TunnelFailureTakeover {
     /// When the provider has not adopted a generation yet (the first apply of a session), the
     /// first report's generation becomes the current one: there is no earlier TUN in that session
     /// that it could be confused with.
+    ///
+    /// While an apply is in flight the report is held instead of judged: the generation the apply
+    /// publishes is not visible to the platform until the apply returns, so a verdict now would
+    /// compare the report with a number that is already on its way out. The held report is decided
+    /// by `drainDeferredCoreReports()` after adoption, where an old generation is stale by
+    /// construction.
     public mutating func decideCoreReport(session reportedSession: UInt64,
-                                          generation reportedGeneration: Int64) -> Decision
+                                          generation reportedGeneration: Int64,
+                                          source: String = "",
+                                          reason: String = "") -> Decision
+    {
+        guard reportedSession == session else {
+            return .dropStaleSession
+        }
+        if isStopping {
+            return .dropStopping
+        }
+        if isApplying {
+            if !deferredCoreReports.contains(where: { $0.generation == reportedGeneration }) {
+                deferredCoreReports.append((reportedSession, reportedGeneration, source, reason))
+            }
+            return .deferred
+        }
+        return decideLiveCoreReport(session: reportedSession, generation: reportedGeneration)
+    }
+
+    /// Decides the reports held during the apply, against the generation the apply left running.
+    ///
+    /// Called once, after `endApply()`. A report whose generation the apply replaced is dropped
+    /// here - that is the ordering this exists for - while a report of the generation that is
+    /// still current keeps its normal verdict (cancel, duplicate, or stale session). A stop that
+    /// began during the apply still wins over both.
+    public mutating func drainDeferredCoreReports()
+        -> [(decision: Decision, source: String, reason: String)]
+    {
+        let held = deferredCoreReports
+        deferredCoreReports.removeAll()
+        return held.map {
+            (decideLiveCoreReport(session: $0.session, generation: $0.generation), $0.source, $0.reason)
+        }
+    }
+
+    private mutating func decideLiveCoreReport(session reportedSession: UInt64,
+                                               generation reportedGeneration: Int64) -> Decision
     {
         guard reportedSession == session else {
             return .dropStaleSession
@@ -244,10 +330,40 @@ public final class TunnelFailureGate {
         return takeover.beginPlatformBridge()
     }
 
-    public func decideCoreReport(session: UInt64, generation: Int64) -> TunnelFailureTakeover.Decision {
+    /// Opens the deferral window for one apply; see `TunnelFailureTakeover.beginApply()`.
+    public func beginApply() {
         lock.lock()
         defer { lock.unlock() }
-        return takeover.decideCoreReport(session: session, generation: generation)
+        takeover.beginApply()
+    }
+
+    /// Closes the deferral window; see `TunnelFailureTakeover.endApply()`.
+    public func endApply() {
+        lock.lock()
+        defer { lock.unlock() }
+        takeover.endApply()
+    }
+
+    /// Decides the reports held during the apply. Call once, after `endApply()`.
+    public func drainDeferredCoreReports()
+        -> [(decision: TunnelFailureTakeover.Decision, source: String, reason: String)]
+    {
+        lock.lock()
+        defer { lock.unlock() }
+        return takeover.drainDeferredCoreReports()
+    }
+
+    public func decideCoreReport(session: UInt64,
+                                 generation: Int64,
+                                 source: String = "",
+                                 reason: String = "") -> TunnelFailureTakeover.Decision
+    {
+        lock.lock()
+        defer { lock.unlock() }
+        return takeover.decideCoreReport(session: session,
+                                         generation: generation,
+                                         source: source,
+                                         reason: reason)
     }
 
     public func decidePlatformReport(session: UInt64,

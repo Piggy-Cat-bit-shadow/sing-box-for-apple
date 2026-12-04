@@ -350,4 +350,90 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         XCTAssertEqual(gate.decideCoreReport(session: session, generation: 3), .dropAlreadyReported)
         XCTAssertEqual(gate.decideCoreReport(session: session, generation: 2), .dropStaleGeneration)
     }
+
+    // MARK: - Publish and adoption are one ordered decision (HK-P1-03-R3)
+
+    /// The window this fixes: the core publishes a new generation inside the apply, but the provider
+    /// learns its number only after the apply returns. A report delivered in between used to be
+    /// judged against the generation the rebuild was replacing, so a real failure of the old TUN
+    /// could cancel the tunnel that had just replaced it. The report is held until adoption, where
+    /// the replaced generation is stale by construction.
+    func testAReportDuringAnApplyIsHeldUntilTheNewGenerationIsAdopted() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+
+        // The apply that publishes generation 2 is in flight: the report names generation 1, after
+        // the core published 2 but before the provider adopted it.
+        takeover.beginApply()
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .deferred)
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 2))
+        takeover.endApply()
+
+        let held = takeover.drainDeferredCoreReports()
+        XCTAssertEqual(held.count, 1)
+        XCTAssertEqual(held.first?.decision, .dropStaleGeneration)
+
+        // The replacement keeps its own one report.
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .cancel)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .dropAlreadyReported)
+    }
+
+    /// A live apply publishes nothing, so the generation stays current: the held report is a real
+    /// failure of the running tunnel and must still cancel once.
+    func testAReportDuringALiveApplyIsHeldAndStillCancels() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+
+        takeover.beginApply()
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .deferred)
+        takeover.endApply()
+
+        let held = takeover.drainDeferredCoreReports()
+        XCTAssertEqual(held.count, 1)
+        XCTAssertEqual(held.first?.decision, .cancel)
+    }
+
+    /// A stop that begins during the apply is newer than the report: the held report stays silent.
+    func testAStopThatBeganDuringAnApplyWinsOverAHeldReport() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+
+        takeover.beginApply()
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .deferred)
+        takeover.beginStop()
+        takeover.endApply()
+
+        XCTAssertEqual(takeover.drainDeferredCoreReports().first?.decision, .dropStopping)
+    }
+
+    /// Only the current session's reports are held: a stale session is rejected immediately and
+    /// never consumes the post-apply verdict.
+    func testAReportFromAnEarlierSessionIsNeverHeld() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+
+        takeover.beginApply()
+        XCTAssertEqual(takeover.decideCoreReport(session: session - 1, generation: 1), .dropStaleSession)
+        takeover.endApply()
+        XCTAssertTrue(takeover.drainDeferredCoreReports().isEmpty)
+    }
+
+    /// `claim` allows one report per generation; the same report delivered twice is held once, so
+    /// the post-apply verdict cannot be applied twice.
+    func testOneGenerationIsHeldOnce() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+
+        takeover.beginApply()
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .deferred)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .deferred)
+        takeover.endApply()
+
+        XCTAssertEqual(takeover.drainDeferredCoreReports().count, 1)
+    }
 }
