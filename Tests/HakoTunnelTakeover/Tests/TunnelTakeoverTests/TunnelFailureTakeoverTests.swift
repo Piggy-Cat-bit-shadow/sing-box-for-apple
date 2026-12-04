@@ -436,4 +436,41 @@ final class TunnelFailureTakeoverTests: XCTestCase {
 
         XCTAssertEqual(takeover.drainDeferredCoreReports().count, 1)
     }
+
+    // MARK: - The platform bridge uses the same window
+
+    /// A rebuild creates the replacement bridge inside the apply, so a failure of the bridge it
+    /// replaces is stale once the new bridge generation is adopted.
+    func testAPlatformReportDuringARebuildIsHeldUntilTheBridgeGenerationIsAdopted() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+        let oldBridge = takeover.beginPlatformBridge()
+
+        takeover.beginApply()
+        XCTAssertEqual(takeover.decidePlatformReport(session: session, generation: oldBridge), .deferred)
+        let newBridge = takeover.beginPlatformBridge()
+        takeover.endApply()
+
+        let held = takeover.drainDeferredPlatformReports()
+        XCTAssertEqual(held.count, 1)
+        XCTAssertEqual(held.first?.decision, .dropStaleGeneration)
+
+        // The replacement bridge keeps its own one report.
+        XCTAssertEqual(takeover.decidePlatformReport(session: session, generation: newBridge), .cancel)
+    }
+
+    /// A live apply keeps the bridge: the held report is a real failure of the running transport.
+    func testAPlatformReportDuringALiveApplyIsHeldAndStillCancels() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+        let bridge = takeover.beginPlatformBridge()
+
+        takeover.beginApply()
+        XCTAssertEqual(takeover.decidePlatformReport(session: session, generation: bridge), .deferred)
+        takeover.endApply()
+
+        XCTAssertEqual(takeover.drainDeferredPlatformReports().first?.decision, .cancel)
+    }
 }

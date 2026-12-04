@@ -584,11 +584,20 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     /// It carries the generation it was created under, which is the one check the Go layer cannot
     /// make for it: the Go bridge only reports for the tunnel generation it is bound to.
     func handlePlatformTunnelFailure(session: UInt64, generation: UInt64, source: String, reason: String) {
-        applyTunnelFailureDecision(
-            tunnelFailureGate.decidePlatformReport(session: session, generation: generation),
+        let decision = tunnelFailureGate.decidePlatformReport(
+            session: session,
+            generation: generation,
             source: source,
             reason: reason
         )
+        if decision == .deferred {
+            // The rebuild creates the replacement bridge inside the apply that is in flight, so
+            // this report names the bridge being replaced. It is judged once that apply has
+            // adopted its bridge generation (`closeFailureApplyWindow`).
+            writeMessage("(packet-tunnel) a fallback failure arrived during an apply; it is judged after the apply adopts its bridge generation (\(source)): \(reason)", level: .debug)
+            return
+        }
+        applyTunnelFailureDecision(decision, source: source, reason: reason)
     }
 
     private func applyTunnelFailureDecision(_ decision: TunnelFailureTakeover.Decision, source: String, reason: String) {
@@ -804,6 +813,9 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             failureApplyWindowIsOpen = false
             tunnelFailureGate.endApply()
             for held in tunnelFailureGate.drainDeferredCoreReports() {
+                applyTunnelFailureDecision(held.decision, source: held.source, reason: held.reason)
+            }
+            for held in tunnelFailureGate.drainDeferredPlatformReports() {
                 applyTunnelFailureDecision(held.decision, source: held.source, reason: held.reason)
             }
         }

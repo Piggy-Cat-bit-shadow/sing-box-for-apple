@@ -54,7 +54,9 @@ import Foundation
 /// the exact failure this rule exists to prevent, moved from "after adoption" to "before
 /// adoption". `beginApply()`/`endApply()` bracket that window and hold core reports until the
 /// adopted number is known; `drainDeferredCoreReports()` then applies them, where the replaced
-/// generation is stale by construction.
+/// generation is stale by construction. The platform bridge has the same window - its replacement
+/// is created inside the apply - so its reports are held the same way and drained against the
+/// bridge generation that is current afterwards.
 public struct TunnelFailureTakeover {
     public enum Decision: Equatable {
         /// The first report of the live service: the tunnel may be cancelled with this reason.
@@ -107,6 +109,11 @@ public struct TunnelFailureTakeover {
     /// The reports held while `isApplying` is true. At most one per generation: `claim` already
     /// guarantees one report per generation, and a repeated entry would only repeat the verdict.
     private var deferredCoreReports: [(session: UInt64, generation: Int64, source: String, reason: String)] = []
+
+    /// The platform bridge reports held while `isApplying` is true, for the same reason as the
+    /// core reports: a rebuild creates the replacement bridge inside the apply, so a report of the
+    /// bridge that is being replaced must not be judged against it.
+    private var deferredPlatformReports: [(session: UInt64, generation: UInt64, source: String, reason: String)] = []
 
     public init() {}
 
@@ -261,8 +268,45 @@ public struct TunnelFailureTakeover {
     ///
     /// The stop check comes before the generation check on purpose: during an active stop the
     /// honest answer is "the tunnel is stopping", whatever generation the bridge belonged to.
+    /// As with the core reports, a report that arrives while an apply is in flight is held: the
+    /// rebuild creates its replacement bridge inside that apply, and judging the old bridge now
+    /// would cancel the tunnel that is replacing it.
     public mutating func decidePlatformReport(session reportedSession: UInt64,
-                                              generation reportedGeneration: UInt64) -> Decision
+                                              generation reportedGeneration: UInt64,
+                                              source: String = "",
+                                              reason: String = "") -> Decision
+    {
+        guard reportedSession == session else {
+            return .dropStaleSession
+        }
+        if isStopping {
+            return .dropStopping
+        }
+        if isApplying {
+            if !deferredPlatformReports.contains(where: { $0.generation == reportedGeneration }) {
+                deferredPlatformReports.append((reportedSession, reportedGeneration, source, reason))
+            }
+            return .deferred
+        }
+        return decideLivePlatformReport(session: reportedSession, generation: reportedGeneration)
+    }
+
+    /// Decides the platform reports held during the apply, against the bridge generation that is
+    /// current after it. A rebuild replaced the bridge, so its report is stale; a live apply kept
+    /// it, so its report still counts.
+    public mutating func drainDeferredPlatformReports()
+        -> [(decision: Decision, source: String, reason: String)]
+    {
+        let held = deferredPlatformReports
+        deferredPlatformReports.removeAll()
+        return held.map {
+            (decideLivePlatformReport(session: $0.session, generation: $0.generation),
+             $0.source, $0.reason)
+        }
+    }
+
+    private mutating func decideLivePlatformReport(session reportedSession: UInt64,
+                                                   generation reportedGeneration: UInt64) -> Decision
     {
         guard reportedSession == session else {
             return .dropStaleSession
@@ -367,11 +411,25 @@ public final class TunnelFailureGate {
     }
 
     public func decidePlatformReport(session: UInt64,
-                                     generation: UInt64) -> TunnelFailureTakeover.Decision
+                                     generation: UInt64,
+                                     source: String = "",
+                                     reason: String = "") -> TunnelFailureTakeover.Decision
     {
         lock.lock()
         defer { lock.unlock() }
-        return takeover.decidePlatformReport(session: session, generation: generation)
+        return takeover.decidePlatformReport(session: session,
+                                             generation: generation,
+                                             source: source,
+                                             reason: reason)
+    }
+
+    /// Decides the platform reports held during the apply. Call once, after `endApply()`.
+    public func drainDeferredPlatformReports()
+        -> [(decision: TunnelFailureTakeover.Decision, source: String, reason: String)]
+    {
+        lock.lock()
+        defer { lock.unlock() }
+        return takeover.drainDeferredPlatformReports()
     }
 
     /// The libbox generation the current service runs, when the provider has adopted one.
