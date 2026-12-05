@@ -2,6 +2,9 @@ import Foundation
 import Libbox
 import NetworkExtension
 import os
+#if os(macOS)
+    import Darwin
+#endif
 #if os(iOS)
     import FileProvider
 #endif
@@ -13,6 +16,20 @@ public class ExtensionProfile: ObservableObject {
     public static let controlKind = AppConfiguration.widgetControlKind
 
     private let manager: NEVPNManager?
+    #if os(macOS)
+        /// Set only for the certificate-free native-TUN backend. `nil` means this
+        /// object is the Network Extension profile it has always been.
+        ///
+        /// # Why this lives on ExtensionProfile instead of a second profile type
+        ///
+        /// Every real entry point on macOS - the toolbar button, the dashboard, the
+        /// status-bar switch, the login-item start, the settings page - is typed
+        /// `ExtensionProfile` and reads `status` / calls `start()` / `stop()`. Making
+        /// the object carry a second backend keeps those entries unchanged, which is
+        /// the smallest seam that can actually start a tunnel; a parallel type would
+        /// have meant rewriting every one of them before the first packet moved.
+        private let nativeService: NativeTunService?
+    #endif
     private var connection: NEVPNConnection?
     private var observer: Any?
     private let isMock: Bool
@@ -22,14 +39,34 @@ public class ExtensionProfile: ObservableObject {
 
     public init(_ manager: NEVPNManager) {
         self.manager = manager
+        #if os(macOS)
+            nativeService = nil
+        #endif
         connection = manager.connection
         status = manager.connection.status
         connectedDate = manager.connection.connectedDate
         isMock = false
     }
 
+    #if os(macOS)
+        /// The native-TUN profile: no `NETunnelProviderManager` exists, so
+        /// `status` is driven by the privileged service instead of by NEVPNStatus
+        /// notifications.
+        init(nativeService: NativeTunService) {
+            manager = nil
+            self.nativeService = nativeService
+            connection = nil
+            status = .disconnected
+            connectedDate = nil
+            isMock = false
+        }
+    #endif
+
     private init(mockStatus: NEVPNStatus, mockConnectedDate: Date?) {
         manager = nil
+        #if os(macOS)
+            nativeService = nil
+        #endif
         connection = nil
         status = mockStatus
         connectedDate = mockConnectedDate
@@ -46,6 +83,20 @@ public class ExtensionProfile: ObservableObject {
     }
 
     public func register() {
+        #if os(macOS)
+            if let nativeService {
+                // One read at registration. The prototype has no status push from the
+                // service, so the displayed state is corrected on the same events that
+                // already reload the profile (view appear, foreground, menu bar
+                // rebuild) and after every start/stop. A push channel is the next
+                // integration step, not a property this seam needs.
+                Task { [weak self] in
+                    guard let self, let nativeStatus = await nativeService.fetchStatus() else { return }
+                    self.apply(nativeStatus: nativeStatus)
+                }
+                return
+            }
+        #endif
         guard !isMock, let manager else { return }
         observer = NotificationCenter.default.addObserver(
             forName: NSNotification.Name.NEVPNStatusDidChange,
@@ -185,6 +236,23 @@ public class ExtensionProfile: ObservableObject {
             connectedDate = Date()
             return
         }
+        #if os(macOS)
+            if let nativeService {
+                status = .connecting
+                do {
+                    let nativeStatus = try await nativeService.start()
+                    apply(nativeStatus: nativeStatus)
+                    guard nativeStatus.isRunning else {
+                        throw NativeTunServiceError.refused(nativeStatus.message ?? "the native TUN service did not start the core")
+                    }
+                } catch {
+                    status = .disconnected
+                    connectedDate = nil
+                    throw error
+                }
+                return
+            }
+        #endif
         guard let manager else { return }
         try await fetchProfile()
         manager.isEnabled = true
@@ -560,6 +628,22 @@ public class ExtensionProfile: ObservableObject {
             connectedDate = nil
             return
         }
+        #if os(macOS)
+            if let nativeService {
+                status = .disconnecting
+                do {
+                    let nativeStatus = try await nativeService.stop()
+                    apply(nativeStatus: nativeStatus)
+                } catch {
+                    // The stop request may still have landed; the next refresh is what
+                    // decides. Do not claim the tunnel is down on a failed answer.
+                    status = .disconnected
+                    connectedDate = nil
+                    throw error
+                }
+                return
+            }
+        #endif
         guard let manager else { return }
 
         // Before the stop request, because On-Demand would otherwise start it again. Bounded, and not
@@ -710,6 +794,20 @@ public class ExtensionProfile: ObservableObject {
     }
 
     public static func load() async throws -> ExtensionProfile? {
+        #if os(macOS)
+            // The native backend answers before the Network Extension query for one
+            // reason: on a Mac with no VPN configuration installed - the
+            // certificate-free case - `loadAllFromPreferences` never returns a
+            // manager, and the GUI would otherwise fall through to "Install Network
+            // Extension", an action this product does not have.
+            //
+            // `isEnabled` is false in every existing variant, so nothing changes
+            // for SFM/SFM.System until a native-TUN launch says so (Info.plist or
+            // the `-JiejieNativeTun` diagnostic argument).
+            if NativeTunService.isEnabled, NativeTunService.isInstalled {
+                return ExtensionProfile(nativeService: NativeTunService())
+            }
+        #endif
         let managers = try await NETunnelProviderManager.loadAllFromPreferences()
         if managers.isEmpty {
             return nil
@@ -735,7 +833,191 @@ public class ExtensionProfile: ObservableObject {
         manager.isEnabled = true
         try await manager.saveToPreferences()
     }
+
+    #if os(macOS)
+        /// Maps the privileged service's state onto the NEVPNStatus the whole GUI is
+        /// written against. `running` can only come from the service's own answer, so
+        /// "connected" here means the supervised core was started, not that a packet
+        /// already crossed the utun; the first-flow proof belongs to the privileged
+        /// host run.
+        private func apply(nativeStatus: NativeTunStatus) {
+            if nativeStatus.isRunning {
+                if connectedDate == nil {
+                    connectedDate = Date()
+                }
+                if status != .connected {
+                    status = .connected
+                }
+            } else {
+                connectedDate = nil
+                if status != .disconnected {
+                    status = .disconnected
+                }
+            }
+        }
+    #endif
 }
+
+#if os(macOS)
+    /// Client for the privileged native-TUN service.
+    ///
+    /// # The boundary this talks to
+    ///
+    /// The service is a root launchd daemon that the administrator installed. It
+    /// publishes a UNIX socket owned by the recorded login user, mode 0600, and
+    /// checks the caller's kernel-reported uid against that same record. This
+    /// client therefore has nothing to sign and no certificate to present: it is
+    /// authorized because the kernel says it is that user, and it can only reach the
+    /// socket because the socket belongs to that user.
+    ///
+    /// The wire format is newline-delimited JSON on that socket. It is deliberately
+    /// not gRPC: the prototype's subject is the authorization boundary, and adding a
+    /// second RPC stack would make the diff about protobufs instead. Replacing this
+    /// with the kernel's StartedService command server is the documented next step
+    /// (it needs a native PlatformInterface on the service side).
+    public struct NativeTunStatus: Sendable {
+        public var state: String
+        public var pid: Int32
+        public var message: String?
+
+        public var isRunning: Bool { state == "running" }
+    }
+
+    public enum NativeTunServiceError: LocalizedError, Sendable {
+        case notInstalled
+        case connect(String)
+        case malformedAnswer
+        case refused(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .notInstalled:
+                return String(localized: "The native TUN service is not installed.")
+            case let .connect(reason):
+                return String(localized: "The native TUN service is not reachable: \(reason)")
+            case .malformedAnswer:
+                return String(localized: "The native TUN service answered something this build cannot read.")
+            case let .refused(reason):
+                return String(localized: "The native TUN service refused the request: \(reason)")
+            }
+        }
+    }
+
+    public final class NativeTunService: @unchecked Sendable {
+        /// The install layout the administrator script and the launchd plist use.
+        ///
+        /// The directory is world-traversable but nothing inside it is: the owner
+        /// record is 0600 root, the socket is 0600 owned by the recorded user.
+        public static let installDirectory = "/Library/Application Support/JiejieBox"
+        public static let ownerRecordPath = installDirectory + "/owner.json"
+        public static let socketPath = installDirectory + "/command.sock"
+
+        /// Whether this build may use the backend at all.
+        ///
+        /// False for every product that exists today, so an accidentally installed
+        /// service cannot take over an SFM/SFM.System tunnel. A native-TUN build opts
+        /// in with the `JiejieNativeTunService` Info.plist key; the diagnostic launch
+        /// argument exists so the seam can be exercised without a new target.
+        public static var isEnabled: Bool {
+            if ProcessInfo.processInfo.arguments.contains("-JiejieNativeTun") {
+                return true
+            }
+            return Bundle.main.object(forInfoDictionaryKey: "JiejieNativeTunService") as? Bool == true
+        }
+
+        public static var isInstalled: Bool {
+            FileManager.default.fileExists(atPath: ownerRecordPath)
+        }
+
+        public init() {}
+
+        public func fetchStatus() async -> NativeTunStatus? {
+            try? await Task.detached(priority: .utility) {
+                try Self.request("status")
+            }.value
+        }
+
+        public func start() async throws -> NativeTunStatus {
+            try await Task.detached(priority: .userInitiated) {
+                try Self.request("start")
+            }.value
+        }
+
+        public func stop() async throws -> NativeTunStatus {
+            try await Task.detached(priority: .userInitiated) {
+                try Self.request("stop")
+            }.value
+        }
+
+        private static func request(_ command: String) throws -> NativeTunStatus {
+            guard isInstalled else {
+                throw NativeTunServiceError.notInstalled
+            }
+            let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+            guard descriptor >= 0 else {
+                throw NativeTunServiceError.connect(String(cString: strerror(errno)))
+            }
+            defer { close(descriptor) }
+            var timeout = timeval(tv_sec: 3, tv_usec: 0)
+            setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(descriptor, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+            var address = sockaddr_un()
+            address.sun_family = sa_family_t(AF_UNIX)
+            address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+            let pathBytes = Array(socketPath.utf8)
+            guard pathBytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
+                throw NativeTunServiceError.connect("socket path is too long")
+            }
+            withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+                buffer.copyBytes(from: pathBytes)
+            }
+            let connected = withUnsafePointer(to: &address) { pointer in
+                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
+                    connect(descriptor, socketAddress, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            guard connected == 0 else {
+                throw NativeTunServiceError.connect(String(cString: strerror(errno)))
+            }
+
+            let line = "{\"command\":\"\(command)\"}\n"
+            let written = line.withCString { pointer in
+                write(descriptor, pointer, strlen(pointer))
+            }
+            guard written == line.utf8.count else {
+                throw NativeTunServiceError.connect("short write")
+            }
+
+            var answer = Data()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while answer.count < 64 * 1024 {
+                let count = read(descriptor, &buffer, buffer.count)
+                if count <= 0 {
+                    break
+                }
+                answer.append(contentsOf: buffer[0 ..< count])
+                if buffer[0 ..< count].contains(0x0A) {
+                    break
+                }
+            }
+            guard let newline = answer.firstIndex(of: 0x0A) else {
+                throw NativeTunServiceError.malformedAnswer
+            }
+            guard let object = try? JSONSerialization.jsonObject(with: answer[..<newline]) as? [String: Any] else {
+                throw NativeTunServiceError.malformedAnswer
+            }
+            if object["ok"] as? Bool != true {
+                throw NativeTunServiceError.refused(object["message"] as? String ?? "unknown reason")
+            }
+            return NativeTunStatus(
+                state: object["state"] as? String ?? "unknown",
+                pid: (object["pid"] as? NSNumber)?.int32Value ?? 0,
+                message: object["message"] as? String
+            )
+        }
+    }
+#endif
 
 /// Lets one async outcome be completed exactly once, from any of several racing sources.
 ///
