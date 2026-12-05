@@ -218,6 +218,10 @@ public struct TunnelFailureTakeover {
     /// if it did, it would open a window, the earlier close would then return true, and the reports
     /// the new attempt holds would be judged against a generation that attempt has not adopted yet.
     /// The gate wraps this call in one lock acquisition for the same reason.
+    ///
+    /// The single lock is a structural property, not something a host test can prove: the suite
+    /// runs single-threaded, so `testFinishApplyKeepsTheWindowOpenWhileAnotherAttemptIsInFlight`
+    /// pins the depth guard, not concurrent timing.
     public mutating func finishApply()
         -> (core: [(decision: Decision, source: String, reason: String)],
             platform: [(decision: Decision, source: String, reason: String)])?

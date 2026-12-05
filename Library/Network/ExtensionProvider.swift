@@ -815,6 +815,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // The window is a depth, not a flag: a second attempt can begin before this one has adopted
         // and closed (the lifecycle lock covers only the core call), and this attempt's close must
         // not end the window that attempt still owns.
+        //
+        // Open the window BEFORE the replacement latch: between the two calls a report must be
+        // held, not judged. With the latch first, `beginReplacement()` clears `isStopping` and a
+        // report arriving in the gap would see neither stopping nor applying and could cancel live.
+        tunnelFailureGate.beginApply()
         if let replacingStopToken {
             // The stop that preceded this attempt was ours: it exists to replace the service, not
             // to end the session, so the replacement's own first report must still be judged. The
@@ -823,7 +828,6 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 writeMessage("(packet-tunnel) a stop newer than this rebuild arrived; the failure takeover stays silent for this attempt", level: .debug)
             }
         }
-        tunnelFailureGate.beginApply()
         var failureApplyWindowIsOpen = true
         func closeFailureApplyWindow() {
             guard failureApplyWindowIsOpen else {

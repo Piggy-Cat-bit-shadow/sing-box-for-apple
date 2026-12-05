@@ -583,4 +583,24 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .dropStopping)
         XCTAssertTrue(takeover.endApply())
     }
+
+    /// `finishApply()` itself must keep the window open while another attempt is in flight: the
+    /// production entry point's depth guard, not just its drain, is what the overlap protection
+    /// rests on. `testAnEarlierApplyCannotCloseALaterApplyWindow` drives `endApply()`, so without
+    /// this a refactor of `finishApply()` could drop the guard and stay green.
+    func testFinishApplyKeepsTheWindowOpenWhileAnotherAttemptIsInFlight() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+        takeover.beginApply()
+        takeover.beginApply()
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .deferred)
+
+        XCTAssertNil(takeover.finishApply()) // one attempt closed; the other still holds the window
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .deferred)
+
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 2))
+        let held = takeover.finishApply()
+        XCTAssertEqual(held?.core.first?.decision, .dropStaleGeneration)
+    }
 }
