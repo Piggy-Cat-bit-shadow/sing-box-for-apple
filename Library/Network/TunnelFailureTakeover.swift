@@ -97,14 +97,24 @@ public struct TunnelFailureTakeover {
     private var isStopping = true
     private var hasReported = false
 
-    /// True from the moment an apply begins until it has adopted the generation that apply
-    /// published (or has ended without one).
+    /// The number of applies currently in flight.
     ///
     /// The publish inside the core is not visible here: the provider learns the new generation only
     /// after the apply call returns. A report that arrives in between must not be judged against
     /// the generation the platform has adopted so far, because that one is about to be replaced.
-    /// Reports that arrive while this is true are held and judged once the window closes.
-    private var isApplying = false
+    /// Reports that arrive while this is positive are held and judged once the **last** attempt
+    /// closes its window.
+    ///
+    /// A counter, not a boolean, because two attempts can overlap: `startService` runs its apply
+    /// under the service lifecycle lock but adopts and closes outside it, so a second attempt can
+    /// begin before the first closes. A boolean let the earlier attempt's close end the window the
+    /// later attempt was still using, and the later attempt's pre-adoption report was then judged
+    /// against the generation it was replacing.
+    private var applyDepth = 0
+
+    private var isApplying: Bool {
+        applyDepth > 0
+    }
 
     /// The reports held while `isApplying` is true. At most one per generation: `claim` already
     /// guarantees one report per generation, and a repeated entry would only repeat the verdict.
@@ -184,13 +194,29 @@ public struct TunnelFailureTakeover {
     /// ordered decision: a report that lands between them cannot be judged against the generation
     /// the rebuild is replacing.
     public mutating func beginApply() {
-        isApplying = true
+        applyDepth += 1
     }
 
-    /// Closes the deferral window; the provider calls it after adopting the apply's generation or
-    /// after an apply that ended without publishing one.
-    public mutating func endApply() {
-        isApplying = false
+    /// Closes this attempt's window; the provider calls it after adopting the apply's generation or
+    /// after an attempt that ended without publishing one.
+    ///
+    /// - Returns: true when this was the last attempt in flight, so the held reports can be judged.
+    ///   An earlier attempt closing its own window must not end the window a later attempt owns.
+    @discardableResult
+    public mutating func endApply() -> Bool {
+        applyDepth = max(0, applyDepth - 1)
+        return applyDepth == 0
+    }
+
+    /// Re-opens the stop latch for a service that this provider is replacing on purpose.
+    ///
+    /// The platform-settings rebuild stops the old service before it starts the new one, and that
+    /// stop sets `isStopping`. Without this, the replacement's own first report - core or bridge -
+    /// would be dropped as if the user had asked to stop, and the fail-closed path that reports a
+    /// tunnel that came up broken would be silent. A genuine stop that arrives afterwards calls
+    /// `beginStop()` again and still wins over the held report.
+    public mutating func beginReplacement() {
+        isStopping = false
     }
 
     /// A report from the libbox reporter, carrying the generation its claim accepted.
@@ -381,11 +407,23 @@ public final class TunnelFailureGate {
         takeover.beginApply()
     }
 
-    /// Closes the deferral window; see `TunnelFailureTakeover.endApply()`.
-    public func endApply() {
+    /// Closes this attempt's window; see `TunnelFailureTakeover.endApply()`.
+    ///
+    /// - Returns: true when the last attempt in flight closed, i.e. when the held reports may be
+    ///   judged against the adopted generation.
+    @discardableResult
+    public func endApply() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        takeover.endApply()
+        return takeover.endApply()
+    }
+
+    /// Re-opens the stop latch for a replacement this provider performs on purpose; see
+    /// `TunnelFailureTakeover.beginReplacement()`.
+    public func beginReplacement() {
+        lock.lock()
+        defer { lock.unlock() }
+        takeover.beginReplacement()
     }
 
     /// Decides the reports held during the apply. Call once, after `endApply()`.

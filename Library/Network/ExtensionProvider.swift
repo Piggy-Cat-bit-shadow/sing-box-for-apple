@@ -25,6 +25,15 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     /// `cancelTunnelWithError` is allowed to run. See `TunnelFailureTakeover` for the rule.
     private let tunnelFailureGate = TunnelFailureGate()
 
+    /// Set by a platform-settings rebuild before it stops the old service, consumed by the start
+    /// attempt that replaces it.
+    ///
+    /// The rebuild stops the service on purpose, and that stop sets the gate's stopping latch. The
+    /// replacement's own first report - the core's or the fallback bridge's - must still be judged,
+    /// so the start attempt re-opens the latch for the replacement. A genuine stop that arrives
+    /// afterwards sets it again and still wins.
+    private var replacingForApply = false
+
     /// The reporter handed to libbox for the current session.
     ///
     /// Retained here as well as inside the Go proxy so the Swift object cannot be collected while
@@ -804,6 +813,16 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // generation instead of the number the rebuild replaced. Without this, the publish inside
         // the core and the platform's adoption of its number are two separate instants, and a
         // delayed report was allowed to cancel the tunnel in the gap between them.
+        //
+        // The window is a depth, not a flag: a second attempt can begin before this one has adopted
+        // and closed (the lifecycle lock covers only the core call), and this attempt's close must
+        // not end the window that attempt still owns.
+        if replacingForApply {
+            // The stop that preceded this attempt was ours: it exists to replace the service, not
+            // to end the session, so the replacement's own first report must still be judged.
+            replacingForApply = false
+            tunnelFailureGate.beginReplacement()
+        }
         tunnelFailureGate.beginApply()
         var failureApplyWindowIsOpen = true
         func closeFailureApplyWindow() {
@@ -811,7 +830,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 return
             }
             failureApplyWindowIsOpen = false
-            tunnelFailureGate.endApply()
+            guard tunnelFailureGate.endApply() else {
+                // Another attempt is still in flight and owns the window; its close judges the
+                // reports held now, against the generation it adopts.
+                return
+            }
             for held in tunnelFailureGate.drainDeferredCoreReports() {
                 applyTunnelFailureDecision(held.decision, source: held.source, reason: held.reason)
             }
@@ -1424,6 +1447,10 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             // Close first: the core's own restart path would also close the old Box, but the
             // document is IDENTICAL here, so it would take the live path instead and never ask the
             // platform to open a TUN. Closing is what makes the next apply a fresh start.
+            //
+            // The close is ours, not the user's: the start attempt below re-opens the gate's stop
+            // latch for the replacement (see `replacingForApply`).
+            replacingForApply = true
             stopService()
         }
         return try await startService(

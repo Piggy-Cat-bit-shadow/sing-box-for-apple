@@ -473,4 +473,83 @@ final class TunnelFailureTakeoverTests: XCTestCase {
 
         XCTAssertEqual(takeover.drainDeferredPlatformReports().first?.decision, .cancel)
     }
+
+    // MARK: - Overlapping applies and the replacement's own stop
+
+    /// `startService` adopts and closes outside the service lifecycle lock, so a second attempt can
+    /// begin before the first closes. The first close must not end the window the second attempt
+    /// still owns: the report held for it is judged against the generation the second adopts.
+    func testAnEarlierApplyCannotCloseALaterApplyWindow() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+
+        takeover.beginApply() // A: a live apply
+        takeover.beginApply() // B: the rebuild, which has not published yet
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .deferred)
+
+        XCTAssertFalse(takeover.endApply()) // A closes its own window; B still owns one
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .deferred)
+
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 2))
+        XCTAssertTrue(takeover.endApply()) // B closes; now the held report is judged
+        XCTAssertEqual(takeover.drainDeferredCoreReports().first?.decision, .dropStaleGeneration)
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .cancel)
+    }
+
+    /// A platform-settings rebuild stops the service on purpose. That stop must not silence the
+    /// replacement's own first core report: the provider re-opens the latch for it, and the held
+    /// report cancels once after adoption.
+    func testAReplacementKeepsTheNewCoreFirstReport() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+
+        takeover.beginStop() // the rebuild closes the old service
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .dropStopping)
+        takeover.beginReplacement() // the provider re-opens the latch for the replacement
+        takeover.beginApply()
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .deferred)
+
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 2))
+        XCTAssertTrue(takeover.endApply())
+        XCTAssertEqual(takeover.drainDeferredCoreReports().first?.decision, .cancel)
+    }
+
+    /// The same for the replacement bridge: it is created inside the apply and its first report
+    /// must still count after adoption.
+    func testAReplacementKeepsTheNewBridgeFirstReport() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+
+        takeover.beginStop()
+        takeover.beginReplacement()
+        takeover.beginApply()
+        let bridge = takeover.beginPlatformBridge()
+        XCTAssertEqual(takeover.decidePlatformReport(session: session, generation: bridge), .deferred)
+
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 2))
+        XCTAssertTrue(takeover.endApply())
+        XCTAssertEqual(takeover.drainDeferredPlatformReports().first?.decision, .cancel)
+    }
+
+    /// A genuine stop that arrives while the replacement is in flight is newer than the attempt:
+    /// adoption refuses with the stale token and the held report stays silent.
+    func testAGenuineStopDuringAReplacementDropsTheHeldReport() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+
+        takeover.beginStop()
+        takeover.beginReplacement()
+        takeover.beginApply()
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .deferred)
+
+        let tokenAtAttemptStart = takeover.stopToken
+        takeover.beginStop() // the user stops while the replacement is in flight
+        XCTAssertNil(takeover.beginServiceRestart(ifStopTokenIs: tokenAtAttemptStart, coreGeneration: 2))
+        XCTAssertTrue(takeover.endApply())
+        XCTAssertEqual(takeover.drainDeferredCoreReports().first?.decision, .dropStopping)
+    }
 }
