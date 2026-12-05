@@ -795,15 +795,30 @@ public class ExtensionProfile: ObservableObject {
 
     public static func load() async throws -> ExtensionProfile? {
         #if os(macOS)
+            // The native release product identifies itself with the marker its
+            // Info.plist carries. This is a RUNTIME check on purpose: this file is
+            // compiled into Library.framework, which both macOS app targets link.
+            // A compile flag on the app target would not reach this code, and a flag
+            // on Library would turn the NE/TestFlight app native as well. The marker
+            // is the product's identity, not a diagnostic switch the user sets.
+            //
+            // Returning the profile before `owner.json` exists is deliberate: the
+            // administrator-installed service is a startup precondition, not the
+            // product's identity. A native build without the service must say so when
+            // the user presses start, not silently fall back to the NE profile path.
+            if NativeTunService.isNativeReleaseVariant {
+                return ExtensionProfile(nativeService: NativeTunService())
+            }
+
             // The native backend answers before the Network Extension query for one
             // reason: on a Mac with no VPN configuration installed - the
             // certificate-free case - `loadAllFromPreferences` never returns a
             // manager, and the GUI would otherwise fall through to "Install Network
             // Extension", an action this product does not have.
             //
-            // `isEnabled` is false in every existing variant, so nothing changes
-            // for SFM/SFM.System until a native-TUN launch says so (Info.plist or
-            // the `-JiejieNativeTun` diagnostic argument).
+            // `isEnabled` is false in the NE products, so nothing changes for
+            // SFM/SFM.System until a native-TUN launch says so (Info.plist or the
+            // `-JiejieNativeTun` diagnostic argument).
             if NativeTunService.isEnabled, NativeTunService.isInstalled {
                 return ExtensionProfile(nativeService: NativeTunService())
             }
@@ -820,6 +835,15 @@ public class ExtensionProfile: ObservableObject {
     }
 
     public static func install() async throws {
+        #if os(macOS)
+            // Creating a NETunnelProviderManager here would install the very extension
+            // this product does not use, and the GUI would then have two competing
+            // profiles. The native service is installed by the administrator script
+            // shipped in the DMG; this entry only reports that fact.
+            if NativeTunService.isNativeReleaseVariant {
+                throw NativeTunServiceError.notInstalled
+            }
+        #endif
         let manager = NETunnelProviderManager()
         manager.localizedDescription = Variant.applicationName
         let tunnelProtocol = NETunnelProviderProtocol()
@@ -892,7 +916,9 @@ public class ExtensionProfile: ObservableObject {
         public var errorDescription: String? {
             switch self {
             case .notInstalled:
-                return String(localized: "The native TUN service is not installed.")
+                return String(
+                    localized: "The native TUN service is not installed. Open the JiejieBox DMG's Service folder and run install-native-service.sh with administrator approval."
+                )
             case let .connect(reason):
                 return String(localized: "The native TUN service is not reachable: \(reason)")
             case .malformedAnswer:
@@ -912,18 +938,40 @@ public class ExtensionProfile: ObservableObject {
         public static let ownerRecordPath = installDirectory + "/owner.json"
         public static let socketPath = installDirectory + "/command.sock"
 
+        /// Whether this bundle is the certificate-free native-TUN release product.
+        ///
+        /// The marker is written into the native variant's Info.plist at build time,
+        /// not chosen by the user at launch. It is read from `Bundle.main`, so it is
+        /// the APP's identity even though this code lives in Library.framework, and
+        /// the SFM/TestFlight app (which does not carry it) is unaffected.
+        public static var isNativeReleaseVariant: Bool {
+            Bundle.main.object(forInfoDictionaryKey: "JiejieReleaseVariant") as? String == "native-tun"
+        }
+
         /// Whether this build may use the backend at all.
         ///
-        /// False for every product that exists today, so an accidentally installed
-        /// service cannot take over an SFM/SFM.System tunnel. A native-TUN build opts
-        /// in with the `JiejieNativeTunService` Info.plist key; the diagnostic launch
-        /// argument exists so the seam can be exercised without a new target.
+        /// The native release variant is the product, not an opt-in. Other products
+        /// keep the prototype gate - false unless the `JiejieNativeTunService`
+        /// Info.plist key is present or the diagnostic launch argument is passed - so
+        /// an accidentally installed service cannot take over an SFM/NE tunnel.
         public static var isEnabled: Bool {
+            if isNativeReleaseVariant {
+                return true
+            }
             if ProcessInfo.processInfo.arguments.contains("-JiejieNativeTun") {
                 return true
             }
             return Bundle.main.object(forInfoDictionaryKey: "JiejieNativeTunService") as? Bool == true
         }
+
+        /// The launchd label and install layout the administrator script uses.
+        ///
+        /// These are the native line's own identifiers and are deliberately not derived
+        /// from the SFM/NE bundle or App Group: the NE product has no launch daemon, and
+        /// the native product must remain addressable when the two apps are installed
+        /// side by side.
+        public static let serviceLabel = "io.jiejie.tun-service"
+        public static let servicePayloadDirectory = "Service"
 
         public static var isInstalled: Bool {
             FileManager.default.fileExists(atPath: ownerRecordPath)

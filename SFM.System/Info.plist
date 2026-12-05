@@ -6,6 +6,18 @@
 	<string>$(BASE_PACKAGE_IDENTIFIER)</string>
 	<key>AppGroupIdentifier</key>
 	<string>$(APP_GROUP_IDENTIFIER)</string>
+	<key>JiejieNativeTunService</key>
+	<true/>
+	<key>JiejieReleaseVariant</key>
+	<string>native-tun</string>
+	<key>JiejieUpdateChannel</key>
+	<string>native-release</string>
+	<key>JiejieNativeServiceLabel</key>
+	<string>io.jiejie.tun-service</string>
+	<key>JiejieNativeServiceDirectory</key>
+	<string>/Library/Application Support/JiejieBox</string>
+	<key>JiejieNativeServiceInstaller</key>
+	<string>Service/install-native-service.sh</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
