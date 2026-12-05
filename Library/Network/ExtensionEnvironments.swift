@@ -237,6 +237,21 @@ public class ExtensionEnvironments {
     @PerceptionIgnored private var commandClientEvents: AnyCancellable?
     /// Whether a report refresh is running, and whether another one was asked for meanwhile.
     private var reportRefreshGate = ReportRefreshGate()
+    /// Which `reload()` call currently owns the answer.
+    ///
+    /// # Why the profile read needs the same gate the report scans have
+    ///
+    /// `postReload()` runs on appearance AND when the window becomes active, and the macOS menu bar
+    /// calls `reload()` directly, so two reads overlap routinely. `ExtensionProfile.load()` has no
+    /// ordering guarantee: the older of two answers can arrive last. The nil answer ("no manager at
+    /// all") used to clear an object a newer read had just installed, and a stale failure used to
+    /// raise `profileLoadFailure` over a successful newer read - the UI then showed "no tunnel" or
+    /// "the configuration could not be read" while a perfectly good profile had just been loaded.
+    ///
+    /// Every call takes a generation and only the latest one is allowed to write. Nothing is
+    /// dropped silently: a superseded read's answer is obsolete because a newer read started after
+    /// it, and the newest one is still running or has already published.
+    private var reloadGeneration: UInt64 = 0
 
     public init() {
         commandClientEvents = commandClient.events.sink { [weak self] event in
@@ -325,8 +340,15 @@ public class ExtensionEnvironments {
         if Variant.screenshotMode {
             return
         }
+        reloadGeneration &+= 1
+        let generation = reloadGeneration
         do {
-            if let newProfile = try await ExtensionProfile.load() {
+            let newProfile = try await ExtensionProfile.load()
+            guard generation == reloadGeneration else {
+                logger.debug("dropping a profile read that a newer one has superseded")
+                return
+            }
+            if let newProfile {
                 if extensionProfile == nil || extensionProfile?.status == .invalid {
                     newProfile.register()
                     extensionProfile = newProfile
@@ -352,6 +374,13 @@ public class ExtensionEnvironments {
             // The profile object that was already loaded is deliberately left in place: a failed
             // re-read says nothing about the tunnel it describes, and dropping it would turn a
             // transient preferences error into "no VPN installed".
+            //
+            // This branch is gated as well: an older read failing after a newer one succeeded must
+            // not put the failure line back over the profile that newer read installed.
+            guard generation == reloadGeneration else {
+                logger.debug("dropping a profile read failure that a newer read has superseded")
+                return
+            }
             extensionProfileLoading = false
             profileLoadFailure = String(localized: "The configuration could not be read.")
             logger.error("could not load the tunnel profile: \(error.localizedDescription)")
@@ -408,6 +437,42 @@ public class ExtensionEnvironments {
         Task {
             await SharedPreferences.activeRemoteServerID.set(0)
         }
+    }
+
+    /// Puts the persisted profile selection back, but only while the value this attempt wrote is
+    /// still the persisted one.
+    ///
+    /// # Why ownership, and not "this call failed"
+    ///
+    /// Both entries that switch the configuration - the dashboard and the macOS menu bar - save the
+    /// selection *before* they apply it, because `ExtensionProfile.reloadService()` reads the
+    /// selection out of the preferences and would otherwise apply the configuration the reader just
+    /// left. The cost of that order is a selection that was saved but whose apply was refused, and
+    /// that cost used to be paid by the user: the page named one configuration while the tunnel kept
+    /// running another.
+    ///
+    /// The restore is guarded by ownership rather than by "this call failed": it happens only while
+    /// the persisted value is still the one this call wrote. A reader who has already chosen C while
+    /// B's apply was failing must not be moved back to A by B finishing late; the last accepted
+    /// selection wins.
+    ///
+    /// There is exactly one implementation so that the two entries cannot disagree about what a
+    /// refused switch means - they used to: the dashboard restored the selection and the menu bar
+    /// did not, so the same failure left two different states in the same product.
+    ///
+    /// - Returns: whether the previous selection was put back.
+    @discardableResult
+    public func restoreSelectedProfile(written: Int64, to previous: Int64) async -> Bool {
+        guard previous != 0, previous != written else {
+            return false
+        }
+        let current = await SharedPreferences.selectedProfileID.get()
+        guard current == written else {
+            return false
+        }
+        await SharedPreferences.selectedProfileID.set(previous)
+        selectedProfileUpdate.send()
+        return true
     }
 
     private func handleRemoteControlError(_ message: String) {

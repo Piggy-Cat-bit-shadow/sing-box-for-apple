@@ -5,6 +5,7 @@ import Foundation
 import Libbox
 import Library
 import Perception
+import NetworkExtension
 
 @MainActor
 public class StatusBarController: NSObject, NSMenuDelegate {
@@ -436,17 +437,45 @@ public class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func selectProfile(_ sender: NSMenuItem) {
         guard let profileID = sender.representedObject as? Int64 else { return }
         Task {
-            await SharedPreferences.selectedProfileID.set(profileID)
-            environments.selectedProfileUpdate.send()
-            if environments.extensionProfile?.status.isConnected == true {
-                do {
-                    try await environments.extensionProfile?.reloadService()
-                } catch {
-                    showAlert(error: error)
-                }
-            }
-            await loadProfiles()
+            await applyProfileSelection(profileID)
         }
+    }
+
+    /// Switches the selected configuration from the menu bar, converging on one state when the
+    /// apply is refused.
+    ///
+    /// # Why this no longer leaves the menu pointing at a configuration that is not running
+    ///
+    /// The order is not negotiable and it is the same order the dashboard uses: the selection is
+    /// persisted *before* the reload, because `ExtensionProfile.reloadService()` reads the selected
+    /// profile out of the preferences, so persisting it afterwards would apply the configuration the
+    /// reader just left.
+    ///
+    /// What was negotiable - and wrong - is what happened when the apply failed. This path reported
+    /// the error and re-read the menu, which drew the checkmark from the value it had already saved:
+    /// the menu named B, the tunnel kept running A, and nothing put them back together. The
+    /// dashboard had already learned to restore the previous selection under an ownership guard, so
+    /// the same product produced two different outcomes for one failure. It now calls the same
+    /// helper the dashboard calls, which is the only way the two entries can stay in step.
+    private func applyProfileSelection(_ profileID: Int64) async {
+        let previousProfileID = await SharedPreferences.selectedProfileID.get()
+        await SharedPreferences.selectedProfileID.set(profileID)
+        environments.selectedProfileUpdate.send()
+
+        // Nothing to apply: either the tunnel is not running (the selection is the next start's
+        // input, and it is already saved), or the reader re-selected what was already selected.
+        // The profile is captured here, before the await, so the apply goes to the tunnel this
+        // selection was made for - not to whatever `extensionProfile` happens to be when the read
+        // finishes.
+        if previousProfileID != profileID, let profile = environments.extensionProfile, profile.status.isConnected {
+            do {
+                try await profile.reloadService()
+            } catch {
+                await environments.restoreSelectedProfile(written: profileID, to: previousProfileID)
+                showAlert(error: error)
+            }
+        }
+        await loadProfiles()
     }
 
     @objc private func selectOutbound(_ sender: NSMenuItem) {
@@ -944,13 +973,49 @@ private class StatusBarHeaderView: NSView {
     private let environments: ExtensionEnvironments
     private let titleLabel: NSTextField
     private let statusSwitch: NSSwitch
+    /// The exit a transition that stopped moving needs, drawn in place of the switch.
+    private let stopButton: NSButton
     private let loadingIndicator: NSProgressIndicator
+    private var cancellables = Set<AnyCancellable>()
+
+    /// The profile this control is drawing, and the only one its requests may address.
+    ///
+    /// Kept instead of re-reading `environments.extensionProfile` at each use. Re-reading the
+    /// optional inside the request is what turned a missing profile into a successful no-op - the
+    /// switch stayed where the reader had put it and no request was ever made - and what let a reply
+    /// land on a profile it was never sent to.
+    private var observedProfile: ExtensionProfile?
+    /// Which flip of the switch (or emergency stop) currently owns this control's state.
+    ///
+    /// Bumped by every request and by every change of the profile identity. An answer - success or
+    /// failure - may only move the switch while it still names the newest attempt *and* the profile
+    /// that attempt was issued for. A late failure from an earlier flip therefore cannot move a
+    /// switch a newer flip owns, and cannot raise its own error over the state the reader has since
+    /// chosen.
+    private var switchRequestGeneration: UInt64 = 0
+    /// Whether a start/stop this control submitted has not been answered yet.
+    private var isRequestPending = false
+    /// A stop request this control has already submitted and not yet seen answered, so the emergency
+    /// control cannot be pressed twice while the first request is still with the system.
+    private var isStopping = false
+    /// When the current transition began, or nil when the tunnel is not moving.
+    private var busySince: Date?
+    /// The one-shot redraw that turns "working" into "stalled".
+    private var stallTimer: Timer?
+
+    /// How long a transition may look like progress before the exit is offered.
+    ///
+    /// Above every normal transition and below the point where a reader concludes the app has hung.
+    /// It is not a timeout: nothing is failed, cancelled or retried here - only the control that can
+    /// end the transition is drawn.
+    private static let emergencyGracePeriod: TimeInterval = 6
 
     init(environments: ExtensionEnvironments) {
         self.environments = environments
 
         titleLabel = NSTextField(labelWithString: "sing-box")
         statusSwitch = NSSwitch()
+        stopButton = NSButton(title: NSLocalizedString("Disconnect", comment: ""), target: nil, action: nil)
         loadingIndicator = NSProgressIndicator()
 
         super.init(frame: NSRect(x: 0, y: 0, width: 250, height: 36))
@@ -973,6 +1038,14 @@ private class StatusBarHeaderView: NSView {
         statusSwitch.translatesAutoresizingMaskIntoConstraints = false
         addSubview(statusSwitch)
 
+        stopButton.target = self
+        stopButton.action = #selector(stopTunnelClicked)
+        stopButton.bezelStyle = .rounded
+        stopButton.controlSize = .small
+        stopButton.isHidden = true
+        stopButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stopButton)
+
         loadingIndicator.style = .spinning
         loadingIndicator.controlSize = .small
         loadingIndicator.translatesAutoresizingMaskIntoConstraints = false
@@ -985,6 +1058,9 @@ private class StatusBarHeaderView: NSView {
 
             statusSwitch.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             statusSwitch.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            stopButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            stopButton.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             loadingIndicator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             loadingIndicator.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -1000,35 +1076,189 @@ private class StatusBarHeaderView: NSView {
         }
     }
 
+    /// Points the header at the tunnel profile the environment now holds.
+    ///
+    /// A different object - or none - owns these controls from here on. Anything still in flight was
+    /// issued for the previous one, so its generation is retired: a late answer cannot move this
+    /// switch or raise its error. The old subscription is released as well, instead of writing these
+    /// hidden controls forever while holding the previous profile alive.
     func updateProfile(_ profile: ExtensionProfile?) {
-        loadingIndicator.isHidden = profile != nil
-        statusSwitch.isHidden = profile == nil
+        if profile !== observedProfile {
+            switchRequestGeneration &+= 1
+            isRequestPending = false
+            isStopping = false
+            busySince = nil
+            stallTimer?.invalidate()
+            stallTimer = nil
+            cancellables.removeAll()
+            observedProfile = profile
+            if let profile {
+                observeProfileStatus(profile)
+            }
+        }
+        syncConnectionControls()
+    }
 
-        if let profile {
-            statusSwitch.isEnabled = profile.status.isEnabled
+    private func observeProfileStatus(_ profile: ExtensionProfile) {
+        cancellables.removeAll()
+        profile.$status
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                // The system answering a stop is one of the ways this control's own stop request
+                // ends; clearing the flag here keeps a request that outlived its usefulness from
+                // leaving the emergency control disabled.
+                isStopping = false
+                syncConnectionControls()
+            }
+            .store(in: &cancellables)
+    }
+
+    /// Whether the tunnel, or a request this control submitted, is in a transition.
+    private var isBusy: Bool {
+        isRequestPending
+            || observedProfile?.status == .connecting
+            || observedProfile?.status == .disconnecting
+    }
+
+    /// Whether the transition has stopped looking like progress.
+    private var isTransitionStalled: Bool {
+        guard isBusy, let busySince else {
+            return false
+        }
+        return Date().timeIntervalSince(busySince) >= Self.emergencyGracePeriod - 0.05
+    }
+
+    /// Re-derives the busy window and redraws the three controls from it.
+    private func syncConnectionControls() {
+        if isBusy {
+            if busySince == nil {
+                busySince = Date()
+                scheduleStallNotice()
+            }
+        } else {
+            busySince = nil
+            stallTimer?.invalidate()
+            stallTimer = nil
+            isStopping = false
+            isRequestPending = false
+        }
+        renderConnectionControls()
+    }
+
+    /// Schedules the single redraw that turns "working" into "stalled".
+    ///
+    /// One shot rather than a tick: the only thing this control needs a clock for is the moment the
+    /// grace period runs out. The timer is registered in the common run-loop modes because the menu
+    /// is tracking the mouse for the whole time this matters, and a default-mode timer would not
+    /// fire while it is.
+    private func scheduleStallNotice() {
+        stallTimer?.invalidate()
+        let timer = Timer(timeInterval: Self.emergencyGracePeriod, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.renderConnectionControls()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        stallTimer = timer
+    }
+
+    /// Draws the one state the switch, the spinner and the exit are in.
+    ///
+    /// There is exactly one writer for all three. They used to be written from three places - the
+    /// profile update, the status subscription and the toggle handler - which is how a hidden switch
+    /// kept a value nobody had confirmed.
+    private func renderConnectionControls() {
+        let isStalled = isTransitionStalled
+        let showsSpinner = observedProfile == nil || (isBusy && !isStalled)
+
+        loadingIndicator.isHidden = !showsSpinner
+        statusSwitch.isHidden = observedProfile == nil || isBusy
+        stopButton.isHidden = !isStalled
+        stopButton.isEnabled = !isStopping
+
+        if let profile = observedProfile {
+            statusSwitch.isEnabled = profile.status.isEnabled && !isBusy
             statusSwitch.state = profile.status.isConnected ? .on : .off
+        } else {
+            statusSwitch.isEnabled = false
+            statusSwitch.state = .off
         }
     }
 
     @objc private func statusSwitchChanged() {
-        let isOn = statusSwitch.state == .on
+        submit(isEnabled: statusSwitch.state == .on)
+    }
+
+    /// The emergency exit: always an explicit stop, never the toggle.
+    ///
+    /// In `.disconnecting` the toggle reads "not connected" and would *start* the tunnel the reader
+    /// is trying to leave - which is the mistake the phone's control was repaired for.
+    @objc private func stopTunnelClicked() {
+        submit(isEnabled: false)
+    }
+
+    /// Issues one start or stop for the profile this control is drawing.
+    private func submit(isEnabled: Bool) {
+        // Captured before the task and used by it, never re-read from the environment inside it.
+        let profile = observedProfile
+        switchRequestGeneration &+= 1
+        let generation = switchRequestGeneration
+        isRequestPending = true
+        if !isEnabled {
+            isStopping = true
+        }
+        syncConnectionControls()
         Task {
             do {
-                if isOn {
-                    try await environments.extensionProfile?.start()
-                } else {
-                    try await environments.extensionProfile?.stop()
+                guard let profile else {
+                    // A nil profile is not "nothing to do": it means this control has no tunnel to
+                    // start, so the flip cannot be honoured. Saying so is the whole point - the
+                    // optional chain that used to be here reported success and left the switch at
+                    // the position the reader had moved it to.
+                    throw NSError(domain: "StatusBarController", code: 0, userInfo: [
+                        NSLocalizedDescriptionKey: String(localized: "No tunnel profile is available."),
+                    ])
                 }
+                if isEnabled {
+                    try await profile.start()
+                } else {
+                    try await profile.stop()
+                }
+                // Nothing to write on success: the switch follows the profile's own `$status`.
+                // The pending flag is cleared here rather than only in that subscription so a
+                // request the status never notices cannot leave the control working forever.
+                guard generation == switchRequestGeneration else {
+                    return
+                }
+                isRequestPending = false
+                isStopping = false
+                syncConnectionControls()
             } catch {
-                statusSwitch.state = isOn ? .off : .on
-                let alert = NSAlert()
-                alert.messageText = NSLocalizedString("Error", comment: "")
-                alert.informativeText = error.localizedDescription
-                alert.alertStyle = .warning
-                alert.addButton(withTitle: NSLocalizedString("Ok", comment: ""))
-                alert.runModal()
+                handleRequestFailure(error, generation: generation)
             }
         }
+    }
+
+    private func handleRequestFailure(_ error: Error, generation: UInt64) {
+        // The answer belongs to the attempt - and, because the identity change bumps the same
+        // counter, to the profile - that asked for it. A late failure from an earlier flip must not
+        // move a switch a newer flip owns, and must not raise its own error over it.
+        guard generation == switchRequestGeneration else {
+            NSLog("status bar: discarding a start/stop reply from an earlier attempt: \(error.localizedDescription)")
+            return
+        }
+        isRequestPending = false
+        isStopping = false
+        // The switch shows the tunnel's own state, not the inverse of the optimistic flip: the
+        // tunnel is the record, and it may have moved since the reader flipped the control.
+        syncConnectionControls()
+        let alert = NSAlert()
+        alert.messageText = NSLocalizedString("Error", comment: "")
+        alert.informativeText = error.localizedDescription
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: NSLocalizedString("Ok", comment: ""))
+        alert.runModal()
     }
 }
 

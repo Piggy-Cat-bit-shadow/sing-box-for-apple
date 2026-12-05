@@ -41,23 +41,10 @@ public final class OverviewViewModel: BaseViewModel {
         do {
             try await profile.reloadService()
         } catch {
-            await restoreSelection(written: profileID, to: previousProfileID, environments: environments)
+            await environments.restoreSelectedProfile(written: profileID, to: previousProfileID)
             alert = AlertState(action: "reload service", error: error)
         }
         reasserting = false
-    }
-
-    /// Puts the selection back only while this call's write is still the persisted one.
-    private func restoreSelection(written: Int64, to previous: Int64, environments: ExtensionEnvironments) async {
-        guard previous != 0 else {
-            return
-        }
-        let current = await SharedPreferences.selectedProfileID.get()
-        guard current == written else {
-            return
-        }
-        await SharedPreferences.selectedProfileID.set(previous)
-        environments.selectedProfileUpdate.send()
     }
 
     /// Turns the system HTTP proxy on or off.
