@@ -507,7 +507,7 @@ final class TunnelFailureTakeoverTests: XCTestCase {
 
         takeover.beginStop() // the rebuild closes the old service
         XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .dropStopping)
-        takeover.beginReplacement() // the provider re-opens the latch for the replacement
+        XCTAssertTrue(takeover.beginReplacement(ifStopTokenIs: takeover.stopToken)) // the provider re-opens the latch for the replacement
         takeover.beginApply()
         XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .deferred)
 
@@ -524,7 +524,7 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
 
         takeover.beginStop()
-        takeover.beginReplacement()
+        XCTAssertTrue(takeover.beginReplacement(ifStopTokenIs: takeover.stopToken))
         takeover.beginApply()
         let bridge = takeover.beginPlatformBridge()
         XCTAssertEqual(takeover.decidePlatformReport(session: session, generation: bridge), .deferred)
@@ -542,7 +542,7 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
 
         takeover.beginStop()
-        takeover.beginReplacement()
+        XCTAssertTrue(takeover.beginReplacement(ifStopTokenIs: takeover.stopToken))
         takeover.beginApply()
         XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .deferred)
 
@@ -551,5 +551,36 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         XCTAssertNil(takeover.beginServiceRestart(ifStopTokenIs: tokenAtAttemptStart, coreGeneration: 2))
         XCTAssertTrue(takeover.endApply())
         XCTAssertEqual(takeover.drainDeferredCoreReports().first?.decision, .dropStopping)
+    }
+
+    /// The close and the judgement are one call: the held report is returned by the same step that
+    /// ends the window, so a new attempt cannot begin in between and be judged by the earlier close.
+    func testFinishApplyClosesAndJudgesInOneStep() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+        takeover.beginApply()
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 1), .deferred)
+
+        let held = takeover.finishApply()
+        XCTAssertEqual(held?.core.first?.decision, .cancel)
+        XCTAssertEqual(held?.platform.count, 0)
+    }
+
+    /// A genuine stop that arrives after the rebuild's own stop but before the replacement starts
+    /// must win: the token guard refuses to re-open the latch, so the replacement's report is
+    /// dropped as stopping rather than cancelling.
+    func testAStopNewerThanTheReplacementKeepsTheLatchClosed() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+        takeover.beginStop() // the rebuild's own stop
+        let tokenAfterOurStop = takeover.stopToken
+        takeover.beginStop() // the user's stop arrives before the replacement starts
+
+        XCTAssertFalse(takeover.beginReplacement(ifStopTokenIs: tokenAfterOurStop))
+        takeover.beginApply()
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .dropStopping)
+        XCTAssertTrue(takeover.endApply())
     }
 }

@@ -25,15 +25,6 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     /// `cancelTunnelWithError` is allowed to run. See `TunnelFailureTakeover` for the rule.
     private let tunnelFailureGate = TunnelFailureGate()
 
-    /// Set by a platform-settings rebuild before it stops the old service, consumed by the start
-    /// attempt that replaces it.
-    ///
-    /// The rebuild stops the service on purpose, and that stop sets the gate's stopping latch. The
-    /// replacement's own first report - the core's or the fallback bridge's - must still be judged,
-    /// so the start attempt re-opens the latch for the replacement. A genuine stop that arrives
-    /// afterwards sets it again and still wins.
-    private var replacingForApply = false
-
     /// The reporter handed to libbox for the current session.
     ///
     /// Retained here as well as inside the Go proxy so the Swift object cannot be collected while
@@ -766,7 +757,14 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     ///   platform's own settings changed. The document may be identical, so the core will satisfy
     ///   the request in place and never call `openTun`; the platform half must therefore be treated
     ///   as a NEW install and confirmed with the takeover check.
-    private func startService(isReload: Bool = false, reinstallsPlatformSettings: Bool = false, requestID: String = "") async throws -> LibboxApplyOutcomeDocument? {
+    /// - Parameter replacingStopToken: set when the caller stopped the service on purpose to
+    ///   replace it. The stop token captured by that caller lets this attempt re-open the failure
+    ///   gate's stopping latch only while no newer stop has arrived.
+    private func startService(isReload: Bool = false,
+                              reinstallsPlatformSettings: Bool = false,
+                              requestID: String = "",
+                              replacingStopToken: UInt64? = nil) async throws -> LibboxApplyOutcomeDocument?
+    {
         guard let configContent = tunnelOptions?["configContent"] as? String else {
             throw ExtensionStartupError("(packet-tunnel) error: missing configContent in tunnel options")
         }
@@ -817,11 +815,13 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // The window is a depth, not a flag: a second attempt can begin before this one has adopted
         // and closed (the lifecycle lock covers only the core call), and this attempt's close must
         // not end the window that attempt still owns.
-        if replacingForApply {
+        if let replacingStopToken {
             // The stop that preceded this attempt was ours: it exists to replace the service, not
-            // to end the session, so the replacement's own first report must still be judged.
-            replacingForApply = false
-            tunnelFailureGate.beginReplacement()
+            // to end the session, so the replacement's own first report must still be judged. The
+            // token check makes a genuine stop that arrived after ours win instead.
+            if !tunnelFailureGate.beginReplacement(ifStopTokenIs: replacingStopToken) {
+                writeMessage("(packet-tunnel) a stop newer than this rebuild arrived; the failure takeover stays silent for this attempt", level: .debug)
+            }
         }
         tunnelFailureGate.beginApply()
         var failureApplyWindowIsOpen = true
@@ -830,16 +830,17 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 return
             }
             failureApplyWindowIsOpen = false
-            guard tunnelFailureGate.endApply() else {
+            guard let held = tunnelFailureGate.finishApply() else {
                 // Another attempt is still in flight and owns the window; its close judges the
-                // reports held now, against the generation it adopts.
+                // reports held now, against the generation it adopts. The close and that judgement
+                // are one locked step, so a new attempt cannot slip between them.
                 return
             }
-            for held in tunnelFailureGate.drainDeferredCoreReports() {
-                applyTunnelFailureDecision(held.decision, source: held.source, reason: held.reason)
+            for coreFailure in held.core {
+                applyTunnelFailureDecision(coreFailure.decision, source: coreFailure.source, reason: coreFailure.reason)
             }
-            for held in tunnelFailureGate.drainDeferredPlatformReports() {
-                applyTunnelFailureDecision(held.decision, source: held.source, reason: held.reason)
+            for platformFailure in held.platform {
+                applyTunnelFailureDecision(platformFailure.decision, source: platformFailure.source, reason: platformFailure.reason)
             }
         }
         defer { closeFailureApplyWindow() }
@@ -1442,6 +1443,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         defer {
             reasserting = false
         }
+        let replacementStopToken: UInt64?
         if reinstallsPlatformSettings {
             writeMessage("(packet-tunnel) reloading service (rebuild)", level: .info)
             // Close first: the core's own restart path would also close the old Box, but the
@@ -1449,14 +1451,17 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             // platform to open a TUN. Closing is what makes the next apply a fresh start.
             //
             // The close is ours, not the user's: the start attempt below re-opens the gate's stop
-            // latch for the replacement (see `replacingForApply`).
-            replacingForApply = true
+            // latch for the replacement, and only while this token is still the newest one.
             stopService()
+            replacementStopToken = tunnelFailureGate.currentStopToken()
+        } else {
+            replacementStopToken = nil
         }
         return try await startService(
             isReload: !reinstallsPlatformSettings,
             reinstallsPlatformSettings: reinstallsPlatformSettings,
-            requestID: requestID
+            requestID: requestID,
+            replacingStopToken: replacementStopToken
         )
     }
 

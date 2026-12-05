@@ -200,12 +200,32 @@ public struct TunnelFailureTakeover {
     /// Closes this attempt's window; the provider calls it after adopting the apply's generation or
     /// after an attempt that ended without publishing one.
     ///
+    /// This is the state-machine half of `finishApply()`. Production uses `finishApply()`, which
+    /// closes and judges under one lock; this entry point exists for tests that drive the steps
+    /// separately.
+    ///
     /// - Returns: true when this was the last attempt in flight, so the held reports can be judged.
     ///   An earlier attempt closing its own window must not end the window a later attempt owns.
     @discardableResult
-    public mutating func endApply() -> Bool {
+    mutating func endApply() -> Bool {
         applyDepth = max(0, applyDepth - 1)
         return applyDepth == 0
+    }
+
+    /// Closes this attempt's window and, when it is the last, judges the held reports.
+    ///
+    /// The close and the judgement happen in one call so a new attempt cannot begin between them:
+    /// if it did, it would open a window, the earlier close would then return true, and the reports
+    /// the new attempt holds would be judged against a generation that attempt has not adopted yet.
+    /// The gate wraps this call in one lock acquisition for the same reason.
+    public mutating func finishApply()
+        -> (core: [(decision: Decision, source: String, reason: String)],
+            platform: [(decision: Decision, source: String, reason: String)])?
+    {
+        guard endApply() else {
+            return nil
+        }
+        return (drainDeferredCoreReports(), drainDeferredPlatformReports())
     }
 
     /// Re-opens the stop latch for a service that this provider is replacing on purpose.
@@ -213,10 +233,18 @@ public struct TunnelFailureTakeover {
     /// The platform-settings rebuild stops the old service before it starts the new one, and that
     /// stop sets `isStopping`. Without this, the replacement's own first report - core or bridge -
     /// would be dropped as if the user had asked to stop, and the fail-closed path that reports a
-    /// tunnel that came up broken would be silent. A genuine stop that arrives afterwards calls
-    /// `beginStop()` again and still wins over the held report.
-    public mutating func beginReplacement() {
+    /// tunnel that came up broken would be silent.
+    ///
+    /// - Parameter expectedStopToken: the token the rebuild's own stop ended on. A genuine stop
+    ///   that arrived later bumped the token, in which case this refuses and the latch stays
+    ///   closed: the user's stop wins over the held report.
+    @discardableResult
+    public mutating func beginReplacement(ifStopTokenIs expectedStopToken: UInt64) -> Bool {
+        guard expectedStopToken == stopToken else {
+            return false
+        }
         isStopping = false
+        return true
     }
 
     /// A report from the libbox reporter, carrying the generation its claim accepted.
@@ -258,7 +286,7 @@ public struct TunnelFailureTakeover {
     /// here - that is the ordering this exists for - while a report of the generation that is
     /// still current keeps its normal verdict (cancel, duplicate, or stale session). A stop that
     /// began during the apply still wins over both.
-    public mutating func drainDeferredCoreReports()
+    mutating func drainDeferredCoreReports()
         -> [(decision: Decision, source: String, reason: String)]
     {
         let held = deferredCoreReports
@@ -320,7 +348,7 @@ public struct TunnelFailureTakeover {
     /// Decides the platform reports held during the apply, against the bridge generation that is
     /// current after it. A rebuild replaced the bridge, so its report is stale; a live apply kept
     /// it, so its report still counts.
-    public mutating func drainDeferredPlatformReports()
+    mutating func drainDeferredPlatformReports()
         -> [(decision: Decision, source: String, reason: String)]
     {
         let held = deferredPlatformReports
@@ -407,27 +435,43 @@ public final class TunnelFailureGate {
         takeover.beginApply()
     }
 
-    /// Closes this attempt's window; see `TunnelFailureTakeover.endApply()`.
+    /// Closes this attempt's window; see `TunnelFailureTakeover.endApply()`. Tests use this to
+    /// drive the close and the judgement separately; production uses `finishApply()`.
     ///
     /// - Returns: true when the last attempt in flight closed, i.e. when the held reports may be
     ///   judged against the adopted generation.
     @discardableResult
-    public func endApply() -> Bool {
+    func endApply() -> Bool {
         lock.lock()
         defer { lock.unlock() }
         return takeover.endApply()
     }
 
-    /// Re-opens the stop latch for a replacement this provider performs on purpose; see
-    /// `TunnelFailureTakeover.beginReplacement()`.
-    public func beginReplacement() {
+    /// Closes this attempt's window and, when it is the last, judges the held reports - under one
+    /// lock, so no new attempt can open a window between the close and the judgement.
+    public func finishApply()
+        -> (core: [(decision: TunnelFailureTakeover.Decision, source: String, reason: String)],
+            platform: [(decision: TunnelFailureTakeover.Decision, source: String, reason: String)])?
+    {
         lock.lock()
         defer { lock.unlock() }
-        takeover.beginReplacement()
+        return takeover.finishApply()
+    }
+
+    /// Re-opens the stop latch for a replacement this provider performs on purpose; see
+    /// `TunnelFailureTakeover.beginReplacement(ifStopTokenIs:)`.
+    ///
+    /// - Returns: false when a stop newer than the rebuild's own stop arrived, in which case the
+    ///   latch stays closed and the user's stop wins.
+    @discardableResult
+    public func beginReplacement(ifStopTokenIs expectedStopToken: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return takeover.beginReplacement(ifStopTokenIs: expectedStopToken)
     }
 
     /// Decides the reports held during the apply. Call once, after `endApply()`.
-    public func drainDeferredCoreReports()
+    func drainDeferredCoreReports()
         -> [(decision: TunnelFailureTakeover.Decision, source: String, reason: String)]
     {
         lock.lock()
@@ -462,7 +506,7 @@ public final class TunnelFailureGate {
     }
 
     /// Decides the platform reports held during the apply. Call once, after `endApply()`.
-    public func drainDeferredPlatformReports()
+    func drainDeferredPlatformReports()
         -> [(decision: TunnelFailureTakeover.Decision, source: String, reason: String)]
     {
         lock.lock()
