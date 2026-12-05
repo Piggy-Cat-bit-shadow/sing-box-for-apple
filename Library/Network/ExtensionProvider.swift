@@ -757,13 +757,13 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     ///   platform's own settings changed. The document may be identical, so the core will satisfy
     ///   the request in place and never call `openTun`; the platform half must therefore be treated
     ///   as a NEW install and confirmed with the takeover check.
-    /// - Parameter replacingStopToken: set when the caller stopped the service on purpose to
+    /// - Parameter attemptStopToken: set when the caller stopped the service on purpose to
     ///   replace it. The stop token captured by that caller lets this attempt re-open the failure
     ///   gate's stopping latch only while no newer stop has arrived.
     private func startService(isReload: Bool = false,
                               reinstallsPlatformSettings: Bool = false,
                               requestID: String = "",
-                              replacingStopToken: UInt64? = nil) async throws -> LibboxApplyOutcomeDocument?
+                              attemptStopToken: UInt64? = nil) async throws -> LibboxApplyOutcomeDocument?
     {
         guard let configContent = tunnelOptions?["configContent"] as? String else {
             throw ExtensionStartupError("(packet-tunnel) error: missing configContent in tunnel options")
@@ -804,7 +804,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // stops the old service and then starts a new one inside the SAME session, so the
         // session-wide stop latch must be re-opened for the rebuilt service - but only if no stop
         // is newer than this attempt (the token check below).
-        let stopToken = tunnelFailureGate.currentStopToken()
+        let stopToken = attemptStopToken ?? tunnelFailureGate.currentStopToken()
         // HK-P1-03-R3: open the deferral window before the core can publish a replacement. The
         // window closes only after this attempt has adopted the generation that apply published -
         // or has ended without one - so a report that lands in between is judged against the new
@@ -820,11 +820,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // held, not judged. With the latch first, `beginReplacement()` clears `isStopping` and a
         // report arriving in the gap would see neither stopping nor applying and could cancel live.
         tunnelFailureGate.beginApply()
-        if let replacingStopToken {
+        if let attemptStopToken {
             // The stop that preceded this attempt was ours: it exists to replace the service, not
             // to end the session, so the replacement's own first report must still be judged. The
             // token check makes a genuine stop that arrived after ours win instead.
-            if !tunnelFailureGate.beginReplacement(ifStopTokenIs: replacingStopToken) {
+            if !tunnelFailureGate.beginReplacement(ifStopTokenIs: attemptStopToken) {
                 writeMessage("(packet-tunnel) a stop newer than this rebuild arrived; the failure takeover stays silent for this attempt", level: .debug)
             }
         }
@@ -986,7 +986,8 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     /// This is the shape the core's own `serviceStop()` callback needs: it is not a teardown, and the
     /// core asking to stop is entitled to wait for a consistent stop. The tunnel-teardown entry point
     /// passes a bound to `performStopService` instead, because there the wait is the defect.
-    func stopService() {
+    @discardableResult
+    func stopService() -> UInt64 {
         performStopService(waitingAtMost: nil)
     }
 
@@ -1021,11 +1022,15 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     /// the window the bound exists to shorten. The small generation lock is taken and released here
     /// without the lifecycle lock held, so the documented order (lifecycle -> generation) holds; the
     /// two are never nested in the other direction.
-    private func performStopService(waitingAtMost timeout: TimeInterval?) {
+    @discardableResult
+    private func performStopService(waitingAtMost timeout: TimeInterval?) -> UInt64 {
         // An active stop is silent by contract (HK-P1-03). Marking it first is what makes a
         // failure report that races the stop a no-op; without it a report already inside the
         // provider would cancel a tunnel the user is deliberately closing.
-        tunnelFailureGate.beginStop()
+        //
+        // The token is returned, not re-read later: a caller that read the gate's current token
+        // after this call returned would adopt a stop that arrived in between as its own.
+        let stopToken = tunnelFailureGate.beginStop()
         _ = bumpServiceGeneration()
 
         var acquired: Bool
@@ -1041,7 +1046,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             // The core's own close is skipped above, so the pump must not be left running: the
             // bridge's peer end would stay open with nobody consuming it.
             stopPacketFlowBridge()
-            return
+            return stopToken
         }
         defer { serviceLifecycleLock.unlock() }
         do {
@@ -1054,6 +1059,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // look like a transport failure to the Go bridge.
         stopPacketFlowBridge()
         platformInterface.reset()
+        return stopToken
     }
 
     /// Restarts the service inside the same command server.
@@ -1455,9 +1461,10 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             // platform to open a TUN. Closing is what makes the next apply a fresh start.
             //
             // The close is ours, not the user's: the start attempt below re-opens the gate's stop
-            // latch for the replacement, and only while this token is still the newest one.
-            stopService()
-            replacementStopToken = tunnelFailureGate.currentStopToken()
+            // latch and re-arms adoption for the replacement, and only while this token is still
+            // the newest one. It is the token `beginStop()` returned, not one read afterwards: a
+            // genuine stop that arrived between the two would otherwise be adopted as ours.
+            replacementStopToken = stopService()
         } else {
             replacementStopToken = nil
         }
@@ -1465,7 +1472,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             isReload: !reinstallsPlatformSettings,
             reinstallsPlatformSettings: reinstallsPlatformSettings,
             requestID: requestID,
-            replacingStopToken: replacementStopToken
+            attemptStopToken: replacementStopToken
         )
     }
 

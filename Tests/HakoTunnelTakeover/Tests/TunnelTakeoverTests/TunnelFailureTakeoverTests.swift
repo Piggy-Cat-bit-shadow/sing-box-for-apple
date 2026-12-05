@@ -584,6 +584,24 @@ final class TunnelFailureTakeoverTests: XCTestCase {
         XCTAssertTrue(takeover.endApply())
     }
 
+    /// The token `beginStop()` returned for the rebuild is the only one that may re-open the latch
+    /// or re-arm adoption: a genuine stop arriving after it bumps the token and must win for both.
+    func testTheRebuildStopTokenGuardsBothLatchAndAdoption() {
+        var takeover = TunnelFailureTakeover()
+        let session = takeover.beginSession()
+        XCTAssertNotNil(takeover.beginServiceRestart(ifStopTokenIs: takeover.stopToken, coreGeneration: 1))
+
+        let rebuildStop = takeover.beginStop() // the rebuild's own stop
+        let userStop = takeover.beginStop() // a genuine stop arrives before the replacement starts
+        XCTAssertNotEqual(rebuildStop, userStop)
+
+        XCTAssertFalse(takeover.beginReplacement(ifStopTokenIs: rebuildStop))
+        XCTAssertNil(takeover.beginServiceRestart(ifStopTokenIs: rebuildStop, coreGeneration: 2))
+        takeover.beginApply()
+        XCTAssertEqual(takeover.decideCoreReport(session: session, generation: 2), .dropStopping)
+        XCTAssertTrue(takeover.endApply())
+    }
+
     /// `finishApply()` itself must keep the window open while another attempt is in flight: the
     /// production entry point's depth guard, not just its drain, is what the overlap protection
     /// rests on. `testAnEarlierApplyCannotCloseALaterApplyWindow` drives `endApply()`, so without
