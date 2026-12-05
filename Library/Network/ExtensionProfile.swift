@@ -966,11 +966,22 @@ public class ExtensionProfile: ObservableObject {
             address.sun_family = sa_family_t(AF_UNIX)
             address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
             let pathBytes = Array(socketPath.utf8)
-            guard pathBytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
+            // Darwin declares `char sun_path[104]`; that is ABI, not a tunable.
+            // Copy through the first tuple element rather than the whole tuple:
+            // `withUnsafeMutableBytes(of: &address.sun_path)` makes the type checker
+            // reason about a 104-element tuple as an inout generic argument, which is
+            // where this file's first build stalled for >25 minutes.
+            let pathCapacity = 104
+            guard pathBytes.count < pathCapacity else {
                 throw NativeTunServiceError.connect("socket path is too long")
             }
-            withUnsafeMutableBytes(of: &address.sun_path) { buffer in
-                buffer.copyBytes(from: pathBytes)
+            withUnsafeMutablePointer(to: &address.sun_path.0) { firstByte in
+                let raw = UnsafeMutableRawPointer(firstByte)
+                pathBytes.withUnsafeBytes { source in
+                    if let base = source.baseAddress {
+                        raw.copyMemory(from: base, byteCount: pathBytes.count)
+                    }
+                }
             }
             let connected = withUnsafePointer(to: &address) { pointer in
                 pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
