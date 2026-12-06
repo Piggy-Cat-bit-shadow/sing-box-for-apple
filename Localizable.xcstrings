@@ -10354,7 +10354,7 @@
         }
       }
     },
-    "OOM Report" : {
+    "Out of Memory Report" : {
       "localizations" : {
         "fa" : {
           "stringUnit" : {
@@ -11780,6 +11780,34 @@
       }
     },
     "Remote Control" : {
+      "localizations" : {
+        "fa" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "کنترل از راه دور"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Удаленное управление"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "远程控制"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "遠端控制"
+          }
+        }
+      }
+    },
+    "Remote control" : {
       "localizations" : {
         "fa" : {
           "stringUnit" : {

@@ -53,8 +53,10 @@ from swift_directives import resolve  # noqa: E402
 
 GIT = os.environ.get("DSH_GIT") or "git"
 ROOT = os.path.dirname(os.path.dirname(HERE))
-REPO = os.environ.get("DSH_REPO") or os.path.join(
-    os.path.dirname(os.path.dirname(HERE)), "sing-box-for-apple")
+#: The checkout to read. The scripts live inside the repo they audit, so the default is the
+#: repository root. `DSH_REPO` overrides it for a checkout laid out differently; the old default
+#: appended `sing-box-for-apple` to the parent, which only matched the author's scripts-only tree.
+REPO = os.environ.get("DSH_REPO") or ROOT
 
 #: **The** reference. A branch name is not a pin: a fetch can advance it. Asserted on every run.
 FORK_REF = "c1935cff77246f97498400f5a0a7f430cfabbd55"

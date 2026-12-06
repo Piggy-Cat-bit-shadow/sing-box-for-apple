@@ -165,8 +165,11 @@ PORTS = (
 #:     is what `NavigationPage` says and what `SFI/HakoPageContent.swift:69-74` already renders under. A
 #:     byte comparison against the original here would be a check that *requires* the compile error, so the
 #:     file is compared by the token rules instead - and its divergence is recorded rather than excused.
+#:   * `HakoData.swift` - the badge row's `Layout` container is iOS 16 while `ApplicationLibrary` still
+#:     builds for iOS 15. It keeps the original body under `if #available(iOS 16, ...)` and adds a
+#:     separate older-runtime body, so the phone renders the original; see `DESIGN_SYSTEM_BY_TOKENS`.
 DESIGN_SYSTEM = (
-    "HakoCard.swift", "HakoData.swift", "HakoEmptyState.swift",
+    "HakoCard.swift", "HakoEmptyState.swift",
     "HakoRow.swift", "HakoScaffold.swift", "HakoStatus.swift",
     "HakoSurface.swift", "HakoTheme.swift", "HakoUITrace.swift",
 )
@@ -177,6 +180,11 @@ DESIGN_SYSTEM_BY_TOKENS = {
     "HakoPrimaryShell.swift":
         "hakoPrimary's gate had to follow `NavigationPage`'s `#if !os(tvOS)`; the original's `#if os(macOS)` "
         "left the iOS switch non-exhaustive, so byte equality with the original is the compile error",
+    "HakoData.swift":
+        "`HakoFlowLayout` and `ProposedViewSize` are iOS 16, and `ApplicationLibrary` still builds for "
+        "iOS 15. The badge row keeps the original body behind `if #available(iOS 16, ...)` and adds a "
+        "separate horizontal-scroll body for the older runtime, so the phone - whose floor is 16 - "
+        "renders the original body unchanged. Byte equality would require deleting the iOS 15 build",
 }
 
 #: The tokens a user can see or a test can address. Each is a list of literal strings the original has.

@@ -16,7 +16,12 @@ import subprocess
 import sys
 
 GIT = os.environ.get("DSH_GIT") or "git"
-REPO = os.environ.get("DSH_REPO") or r"C:\Deepseek\IOS客户端\sing-box-for-apple"
+#: The checkout to read. The scripts live inside the repo they audit, so the default is the
+#: repository root (`scripts/dev/../..`). `DSH_REPO` overrides it for a checkout laid out
+#: differently. The old default was an absolute path on one developer's machine; on every other
+#: host every run died in `git -C`, before the ledger could be read.
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+REPO = os.environ.get("DSH_REPO") or ROOT
 FORK_REF = "c1935cff77246f97498400f5a0a7f430cfabbd55"
 BASE = "2b1763a80f2c"
 
