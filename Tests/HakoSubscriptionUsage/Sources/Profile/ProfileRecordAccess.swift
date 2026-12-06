@@ -26,14 +26,13 @@ public func profileEncodedColumns(_ profile: Profile) throws -> [String: Databas
 /// The columns GRDB would write for this profile, which is how `updateChanges` decides what to
 /// save.
 ///
-public func profileDatabaseChanges(_ profile: Profile) throws -> [String: DatabaseValue?] {
-    // Derived here from the product's own `encode(to:)` and the row it was fetched from, using
-    // only symbols this compile unit already resolves (`PersistenceContainer`, `encode(to:)`,
-    // `referenceRow`, `Column`, `DatabaseValue`). The `Record`-typed entry points - both the
-    // inherited property and a top-level `databaseChanges(of: Record)` - were rejected on the
-    // macOS runner with "no member" and "cannot convert Profile to Record", so the comparison is
-    // reproduced against the stubbed GRDB contract instead. The product code being exercised is
-    // still `Profile.encode(to:)`; nothing about the record's behaviour is asserted differently.
+public func profileDatabaseChanges<R: Record>(_ profile: R) throws -> [String: DatabaseValue?] {
+    // Constrained generically on purpose. Through the concrete `Profile` subclass this unit
+    // rejected every `Record` member it reached for ("no member 'databaseChanges'", "no member
+    // 'referenceRow'", "cannot convert 'Profile' to 'Record'") while `Profile.encode(to:)`,
+    // `PersistenceContainer`, `Column` and `DatabaseValue` all resolved. A generic constraint
+    // asks for the inherited witness through the constraint instead of walking the subclass,
+    // which is how GRDB itself reaches these members inside `updateChanges`.
     var container = PersistenceContainer()
     try profile.encode(to: &container)
     let oldRow = profile.referenceRow
