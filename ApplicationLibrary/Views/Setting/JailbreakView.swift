@@ -29,6 +29,8 @@
             switch status {
             case .running:
                 return String(localized: "Running")
+            case let .updateRequired(installed, bundled):
+                return "\(String(localized: "Update Required")): \(installed) → \(bundled)"
             case .notRunning:
                 return String(localized: "Not Running")
             }
