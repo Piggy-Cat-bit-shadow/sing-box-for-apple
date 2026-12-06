@@ -53,6 +53,15 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
     /// honest upper bound for an interface that may forward for those peers.
     private static let hotspotBridgeMTU = 1500
 
+    /// The MTU the core itself uses when a Network Extension start carries none.
+    ///
+    /// `protocol/tun/inbound.go:772-783` resolves an unset `mtu` to 4064 under a Network Extension
+    /// (4096 minus the utun header headroom); the platform settings must describe the same link or
+    /// the system and the core disagree about the largest frame the interface carries. It is used
+    /// when `auto_route` is off, where the hotspot clamp below does not apply because the tunnel
+    /// does not forward for Personal Hotspot clients.
+    private static let networkExtensionDefaultMTU = 4064
+
     private let tunnel: ExtensionProvider
     private var networkSettings: NEPacketTunnelNetworkSettings?
 
@@ -81,49 +90,81 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         let systemProxyEnabled = prefs.systemProxyEnabled
 
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
-        if options.getAutoRoute() {
-            // The utun's MTU is not private to this device.
-            //
-            // `include_all_networks` is the one mode in which iOS also routes Personal Hotspot
-            // clients into this utun. In that mode the same interface fronts the 1500-byte
-            // hotspot bridge, and the NIC MTU becomes the MSS this stack offers to every peer
-            // behind it: a 9000-byte utun tells a client on a 1500-byte link to accept segments
-            // that link can never deliver intact, and every non-TCP or MSS-ignoring peer on it
-            // black-holes rather than negotiating around it. An interface that forwards for
-            // others must not promise more than the narrowest link it forwards for.
-            //
-            // The decision is taken from the start options rather than from hotspot state:
-            // iOS exposes no "I am serving a hotspot" signal, and the hotspot may be enabled
-            // long after `setTunnelNetworkSettings` has run, at which point this value can no
-            // longer be revised for the session.
-            let requestedMTU = Int(options.getMTU())
-            var effectiveMTU = requestedMTU > 0 ? requestedMTU : Self.hotspotBridgeMTU
-            if prefs.includeAllNetworks, effectiveMTU > Self.hotspotBridgeMTU {
-                effectiveMTU = Self.hotspotBridgeMTU
-            }
-            settings.mtu = NSNumber(value: effectiveMTU)
+        let autoRoute = options.getAutoRoute()
 
-            var dnsSettings: NEDNSSettings?
-            if options.getDNSMode()!.value != LibboxDNSModeDisabled {
-                let dnsServerIterator = try options.getDNSServerAddress()
-                var dnsServers: [String] = []
-                while dnsServerIterator.hasNext() {
-                    dnsServers.append(dnsServerIterator.next())
-                }
-                if !dnsServers.isEmpty {
-                    dnsSettings = NEDNSSettings(servers: dnsServers)
-                }
-            }
+        // The utun's MTU is not private to this device.
+        //
+        // `include_all_networks` is the one mode in which iOS also routes Personal Hotspot
+        // clients into this utun. In that mode the same interface fronts the 1500-byte
+        // hotspot bridge, and the NIC MTU becomes the MSS this stack offers to every peer
+        // behind it: a 9000-byte utun tells a client on a 1500-byte link to accept segments
+        // that link can never deliver intact, and every non-TCP or MSS-ignoring peer on it
+        // black-holes rather than negotiating around it. An interface that forwards for
+        // others must not promise more than the narrowest link it forwards for.
+        //
+        // The decision is taken from the start options rather than from hotspot state:
+        // iOS exposes no "I am serving a hotspot" signal, and the hotspot may be enabled
+        // long after `setTunnelNetworkSettings` has run, at which point this value can no
+        // longer be revised for the session.
+        //
+        // The clamp belongs to `auto_route`: Personal Hotspot forwarding only exists in the
+        // mode that installs the default route. Without it the core's own MTU is the answer,
+        // and the core resolves an unset value to 4064 under a Network Extension.
+        let requestedMTU = Int(options.getMTU())
+        var effectiveMTU = requestedMTU > 0 ? requestedMTU : (autoRoute ? Self.hotspotBridgeMTU : Self.networkExtensionDefaultMTU)
+        if autoRoute, prefs.includeAllNetworks, effectiveMTU > Self.hotspotBridgeMTU {
+            effectiveMTU = Self.hotspotBridgeMTU
+        }
+        settings.mtu = NSNumber(value: effectiveMTU)
 
-            var ipv4Address: [String] = []
-            var ipv4Mask: [String] = []
-            let ipv4AddressIterator = options.getInet4Address()!
-            while ipv4AddressIterator.hasNext() {
-                let ipv4Prefix = ipv4AddressIterator.next()!
-                ipv4Address.append(ipv4Prefix.address()!.value)
-                ipv4Mask.append(ipv4Prefix.mask()!.value)
+        // DNS is a property of the utun, not of route installation.
+        //
+        // `dns_mode` is optional and `GetDNSMode` returns the *effective* mode: with
+        // `auto_route=false` it is disabled unless the profile asked for it explicitly, so this
+        // builds settings only when the core really will answer DNS on this interface. Gating
+        // the assignment on `auto_route` (as this method used to) silently dropped an explicit
+        // `dns_mode: hijack` from a split-route tunnel, leaving the phone without the DNS the
+        // profile names. The match-domain handling below still depends on whether a default
+        // route was installed, so assignment stays split between the two branches.
+        var dnsSettings: NEDNSSettings?
+        if options.getDNSMode()!.value != LibboxDNSModeDisabled {
+            let dnsServerIterator = try options.getDNSServerAddress()
+            var dnsServers: [String] = []
+            while dnsServerIterator.hasNext() {
+                dnsServers.append(dnsServerIterator.next())
             }
+            if !dnsServers.isEmpty {
+                dnsSettings = NEDNSSettings(servers: dnsServers)
+            }
+        }
 
+        // The interface addresses are installed in both modes. `auto_route` decides which
+        // ROUTES are installed, not whether the utun has an address: a Network Extension tunnel
+        // with no address has no link for the core to read or write, and the phone shows a
+        // connected VPN that carries nothing. Upstream fixed the same split in `f2c23a8`
+        // ("Fix tun network settings when auto route is disabled") and `133244b` ("Configure
+        // tun DNS servers without auto route").
+        var ipv4Address: [String] = []
+        var ipv4Mask: [String] = []
+        var ipv4AddressPrefixes: [LibboxRoutePrefix] = []
+        let ipv4AddressIterator = options.getInet4Address()!
+        while ipv4AddressIterator.hasNext() {
+            let ipv4Prefix = ipv4AddressIterator.next()!
+            ipv4Address.append(ipv4Prefix.address()!.value)
+            ipv4Mask.append(ipv4Prefix.mask()!.value)
+            ipv4AddressPrefixes.append(ipv4Prefix)
+        }
+
+        var ipv6Address: [String] = []
+        var ipv6Prefixes: [NSNumber] = []
+        let ipv6AddressIterator = options.getInet6Address()!
+        while ipv6AddressIterator.hasNext() {
+            let ipv6Prefix = ipv6AddressIterator.next()!
+            ipv6Address.append(ipv6Prefix.address()!.value)
+            ipv6Prefixes.append(NSNumber(value: ipv6Prefix.prefix()))
+        }
+
+        if autoRoute {
             let ipv4Settings = NEIPv4Settings(addresses: ipv4Address, subnetMasks: ipv4Mask)
             var ipv4Routes: [NEIPv4Route] = []
             var ipv4ExcludeRoutes: [NEIPv4Route] = []
@@ -192,14 +233,6 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
             ipv4Settings.excludedRoutes = ipv4ExcludeRoutes
             settings.ipv4Settings = ipv4Settings
 
-            var ipv6Address: [String] = []
-            var ipv6Prefixes: [NSNumber] = []
-            let ipv6AddressIterator = options.getInet6Address()!
-            while ipv6AddressIterator.hasNext() {
-                let ipv6Prefix = ipv6AddressIterator.next()!
-                ipv6Address.append(ipv6Prefix.address()!.value)
-                ipv6Prefixes.append(NSNumber(value: ipv6Prefix.prefix()))
-            }
             // The interface must not claim IPv6 when the core gave it no IPv6 address. The entry
             // decision in the core removes IPv6 addressing, routes and the hijack DNS address when every
             // local IPv6 destination is unreachable; an NEIPv6Settings with empty addresses - and the
@@ -269,6 +302,74 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
                 dnsSettings?.matchDomains = [""]
                 dnsSettings?.matchDomainsNoSearch = true
             }
+            settings.dnsSettings = dnsSettings
+        } else {
+            // `auto_route=false` means "do not install the default routes", not "do not create the
+            // interface". The addresses, the DNS servers the core asked for and the MTU are still
+            // properties of this utun; skipping them leaves the system with an addressless tunnel
+            // (the phone then reports a connected VPN that carries nothing). This branch mirrors
+            // upstream's `f2c23a8` ("Fix tun network settings when auto route is disabled").
+            //
+            // What is deliberately NOT installed is the default route or the core's `route_address`
+            // list: the core only publishes those for the auto-route mode, and a split-route tunnel
+            // must not capture traffic the user did not ask it to carry. Each configured address
+            // still gets its connected subnet route, so the core's own DNS address and the
+            // loopback addresses it answers for stay reachable.
+            if !ipv4Address.isEmpty {
+                let ipv4Settings = NEIPv4Settings(addresses: ipv4Address, subnetMasks: ipv4Mask)
+                var ipv4Routes: [NEIPv4Route] = []
+                for ipv4Prefix in ipv4AddressPrefixes where ipv4Prefix.prefix() < 32 {
+                    var address = in_addr()
+                    var mask = in_addr()
+                    if inet_pton(AF_INET, ipv4Prefix.address()!.value, &address) == 1,
+                       inet_pton(AF_INET, ipv4Prefix.mask()!.value, &mask) == 1
+                    {
+                        var maskedAddress = in_addr(s_addr: address.s_addr & mask.s_addr)
+                        withUnsafeTemporaryAllocation(of: CChar.self, capacity: Int(INET_ADDRSTRLEN)) { buffer in
+                            if let baseAddress = buffer.baseAddress,
+                               inet_ntop(AF_INET, &maskedAddress, baseAddress, socklen_t(INET_ADDRSTRLEN)) != nil
+                            {
+                                ipv4Routes.append(NEIPv4Route(destinationAddress: String(cString: baseAddress), subnetMask: ipv4Prefix.mask()!.value))
+                            }
+                        }
+                    }
+                }
+                #if os(iOS)
+                    // The same `/32` rule as the auto-route branch, for the same reason: the core
+                    // answers for these addresses itself, and with no default route the connected
+                    // subnet above is the only thing that would otherwise carry them.
+                    if let inet4LoopbackIterator = options.getInet4LoopbackAddress() {
+                        while inet4LoopbackIterator.hasNext() {
+                            let address = inet4LoopbackIterator.next()
+                            if !ipv4Routes.contains(where: { $0.destinationAddress == address }) {
+                                ipv4Routes.append(NEIPv4Route(destinationAddress: address, subnetMask: "255.255.255.255"))
+                            }
+                        }
+                    }
+                #endif
+                ipv4Settings.includedRoutes = ipv4Routes
+                settings.ipv4Settings = ipv4Settings
+            }
+            if !ipv6Address.isEmpty {
+                let ipv6Settings = NEIPv6Settings(addresses: ipv6Address, networkPrefixLengths: ipv6Prefixes)
+                #if os(iOS)
+                    var ipv6Routes: [NEIPv6Route] = []
+                    if let inet6LoopbackIterator = options.getInet6LoopbackAddress() {
+                        while inet6LoopbackIterator.hasNext() {
+                            let address = inet6LoopbackIterator.next()
+                            if !ipv6Routes.contains(where: { $0.destinationAddress == address }) {
+                                ipv6Routes.append(NEIPv6Route(destinationAddress: address, networkPrefixLength: 128))
+                            }
+                        }
+                    }
+                    if !ipv6Routes.isEmpty {
+                        ipv6Settings.includedRoutes = ipv6Routes
+                    }
+                #endif
+                settings.ipv6Settings = ipv6Settings
+            }
+            dnsSettings?.matchDomains = [""]
+            dnsSettings?.matchDomainsNoSearch = true
             settings.dnsSettings = dnsSettings
         }
 
@@ -408,6 +509,8 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
     /// clamping above all end up as one `NEPacketTunnelNetworkSettings`, and a report of "the
     /// tethered client has no connectivity" cannot be read without it.
     private func logInstalledSettings(_ settings: NEPacketTunnelNetworkSettings, autoRoute: Bool, prefs: ExtensionProvider.OverridePreferences) {
+        let ipv4Addresses = settings.ipv4Settings?.addresses.joined(separator: ",") ?? "none"
+        let ipv6Addresses = settings.ipv6Settings?.addresses.joined(separator: ",") ?? "none"
         let ipv4Included = settings.ipv4Settings?.includedRoutes?.count ?? 0
         let ipv4Excluded = settings.ipv4Settings?.excludedRoutes?.count ?? 0
         let ipv6Included = settings.ipv6Settings?.includedRoutes?.count ?? 0
@@ -419,6 +522,8 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
             "[tunnel] installed",
             "mtu=\(mtu)",
             "auto_route=\(autoRoute)",
+            "ipv4_addrs=\(ipv4Addresses)",
+            "ipv6_addrs=\(ipv6Addresses)",
             "ipv4=\(ipv4Included)/\(ipv4Excluded)",
             "ipv6=\(ipv6Included)/\(ipv6Excluded)",
             "dns=\(dnsServers)",
@@ -487,14 +592,22 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
     private var nwMonitor: NWPathMonitor?
     private var lastNetworkPath: String?
 
+    /// Guards the generation, the dedup key and the listener.
+    ///
+    /// These used to be queue-confined, which is what forced `retireInterfaceMonitor()` to enter
+    /// `pathMonitorQueue` synchronously just to bump a counter. That queue is where callbacks run
+    /// and where they call `updateDefaultInterface` synchronously into the core, so a wedged
+    /// callback made the stop path wait with it. The lock is held only for the bookkeeping - never
+    /// across a core call - so the stop path no longer waits for the monitor queue.
+    private let monitorStateLock = NSLock()
+
     /// Serialises every delivery and the seed.
     ///
     /// `NWPathMonitor.start(queue:)` only promises that events are delivered on the queue; it does
     /// not promise a serial queue. `DispatchQueue.global()` is concurrent, so two path updates could
-    /// run `onUpdateDefaultInterface` at once and interleave `lastNetworkPath`, the dedup and the
-    /// two `listener.updateDefaultInterface` calls - the last of which decides the core's default
-    /// interface. The queue is therefore a dedicated serial one, and `close` retires the generation
-    /// on it so a callback already past the generation check cannot race the cleanup.
+    /// run `onUpdateDefaultInterface` at once and interleave the two `listener.updateDefaultInterface`
+    /// calls - the last of which decides the core's default interface. The queue is therefore a
+    /// dedicated serial one for the callback bodies and the seed.
     private let pathMonitorQueue = DispatchQueue(label: "io.nekohasekai.sfa.path-monitor")
 
     /// Identifies the monitor a path callback belongs to, and bounds the first update.
@@ -502,11 +615,15 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
     /// The rules live in `InterfaceMonitorStartup` - a Foundation-only type with no
     /// `NetworkExtension` import - so the failure paths can be driven in a test rather than only
     /// argued about here. See that file for why the bound and the generation check exist at all;
-    /// this property is just the current value.
-    ///
-    /// Bumped wherever `nwMonitor` is assigned or cleared, through `next()` so the rule is one
-    /// function rather than several hand-written increments that can drift apart.
+    /// this property is just the current value, guarded by `monitorStateLock` because retirement no
+    /// longer runs on the queue.
     private var nwMonitorGeneration = InterfaceMonitorStartup.Generation()
+
+    /// The listener a retirement has to tell that no default interface remains.
+    ///
+    /// Captured by `startDefaultInterfaceMonitor` and cleared by retirement, under the same lock as
+    /// the generation, so the publish below uses the listener that belongs to the retired monitor.
+    private var interfaceUpdateListener: LibboxInterfaceUpdateListenerProtocol?
 
     public func startDefaultInterfaceMonitor(_ listener: LibboxInterfaceUpdateListenerProtocol?) throws {
         guard let listener else {
@@ -514,9 +631,16 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         }
         let monitor = NWPathMonitor()
         nwMonitor = monitor
-        // The generation is queue-confined too: the callback reads it on `pathMonitorQueue`, so the
-        // bump has to happen there as well or a start racing a running callback is a data race.
-        let generation = pathMonitorQueue.sync { nwMonitorGeneration.next() }
+        // The bump is under the state lock, not on `pathMonitorQueue`: retirement no longer enters
+        // that queue, and a start racing a running callback must not be a data race on the counter.
+        // The listener is stored in the same step so a retirement can tell exactly this listener
+        // that the interface is gone.
+        let generation: InterfaceMonitorStartup.Generation = {
+            monitorStateLock.lock()
+            defer { monitorStateLock.unlock() }
+            interfaceUpdateListener = listener
+            return nwMonitorGeneration.next()
+        }()
 
         let semaphore = DispatchSemaphore(value: 0)
         // One closure for the monitor's whole life. The previous revision replaced the handler from
@@ -524,11 +648,11 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         // that without mutating the handler from the queue it runs on.
         monitor.pathUpdateHandler = { path in
             guard InterfaceMonitorStartup.disposition(callback: generation,
-                                                      current: self.nwMonitorGeneration) == .publish
+                                                      current: self.currentGeneration()) == .publish
             else {
                 return
             }
-            self.onUpdateDefaultInterface(listener, path)
+            self.onUpdateDefaultInterface(listener, path, generation: generation)
             semaphore.signal()
         }
         monitor.start(queue: pathMonitorQueue)
@@ -546,7 +670,7 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         // and a callback that started between `monitor.start` and this call would otherwise be a
         // concurrent writer.
         pathMonitorQueue.sync {
-            onUpdateDefaultInterface(listener, monitor.currentPath)
+            onUpdateDefaultInterface(listener, monitor.currentPath, generation: generation)
         }
 
         // Then wait, briefly, for a real update to supersede the seed, and map the result through the
@@ -584,19 +708,51 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
         return interfaces.first
     }
 
-    private func onUpdateDefaultInterface(_ listener: LibboxInterfaceUpdateListenerProtocol, _ path: Network.NWPath) {
+    private func currentGeneration() -> InterfaceMonitorStartup.Generation {
+        monitorStateLock.lock()
+        defer { monitorStateLock.unlock() }
+        return nwMonitorGeneration
+    }
+
+    /// Whether `generation` is still the installed monitor's.
+    ///
+    /// Checked again immediately before each publish: retirement can happen between the callback's
+    /// entry check and the core call, and the second check shortens that window. It cannot close it
+    /// completely - a call already inside the core cannot be recalled, and waiting for it is the
+    /// hang this ordering exists to avoid. A callback that wins the race publishes the interface it
+    /// observed once; the retirement's own "no default interface" publish and the next start's seed
+    /// follow it, so the stale value cannot become the resting state.
+    private func isCurrent(_ generation: InterfaceMonitorStartup.Generation) -> Bool {
+        monitorStateLock.lock()
+        defer { monitorStateLock.unlock() }
+        return nwMonitorGeneration.owns(generation)
+    }
+
+    private func onUpdateDefaultInterface(_ listener: LibboxInterfaceUpdateListenerProtocol, _ path: Network.NWPath, generation: InterfaceMonitorStartup.Generation) {
         let networkPath = describeNetworkPath(path)
+        guard isCurrent(generation) else {
+            return
+        }
         listener.updateNetworkPath(networkPath)
+        monitorStateLock.lock()
+        guard nwMonitorGeneration.owns(generation) else {
+            monitorStateLock.unlock()
+            return
+        }
         if networkPath == lastNetworkPath {
+            monitorStateLock.unlock()
             return
         }
         lastNetworkPath = networkPath
+        monitorStateLock.unlock()
         guard path.status != .unsatisfied,
               let defaultInterface = activeInterface(of: path)
         else {
+            guard isCurrent(generation) else { return }
             listener.updateDefaultInterface("", interfaceIndex: -1, isExpensive: false, isConstrained: false)
             return
         }
+        guard isCurrent(generation) else { return }
         listener.updateDefaultInterface(defaultInterface.name, interfaceIndex: Int32(defaultInterface.index), isExpensive: path.isExpensive, isConstrained: path.isConstrained)
     }
 
@@ -644,14 +800,12 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
     }
 
     public func closeDefaultInterfaceMonitor(_: LibboxInterfaceUpdateListenerProtocol?) throws {
-        // The generation bump and the state clear are ONE step on the queue a callback runs on: a
-        // callback already past its generation check would otherwise write `lastNetworkPath` after
-        // this function cleared it, and the next monitor would inherit a dedup key from the previous
-        // one. Cancelling after the sync also means no callback body is running when the monitor dies.
-        pathMonitorQueue.sync {
-            nwMonitorGeneration.retire()
-            lastNetworkPath = nil
-        }
+        // One retirement for both call sites: the generation bump and the dedup-key clear happen
+        // under the state lock (not on the callback queue), and the listener is told that no
+        // default interface remains. Cancelling after that keeps the retired monitor from starting
+        // a new callback; a callback already inside the core is documented in
+        // `retireInterfaceMonitor()`.
+        retireInterfaceMonitor()
         nwMonitor?.cancel()
         nwMonitor = nil
     }
@@ -868,25 +1022,46 @@ public class ExtensionPlatformInterface: NSObject, LibboxPlatformInterfaceProtoc
     /// always take `serviceLifecycleLock` - a reload may hold it across an unbounded core call, and
     /// waiting there stops `stopTunnel` from ever returning.
     ///
-    /// Everything here runs on `pathMonitorQueue`, so it is safe against a callback that is already
-    /// executing and against the start that installed the monitor. `nwMonitor` itself is deliberately
-    /// left alone: assigning or clearing it from outside the lock is the data race the lock exists to
-    /// prevent, and an abandoned monitor whose generation is retired can no longer publish anything -
-    /// its callbacks fail the generation check - so the observable damage is a monitor that outlives
-    /// its owner by one teardown, not a corrupted one.
+    /// The retirement deliberately does NOT enter `pathMonitorQueue`. The callbacks run on that
+    /// queue and call `updateDefaultInterface` synchronously into the core, so a callback wedged
+    /// inside the core would make `pathMonitorQueue.sync` wait forever - and this method is reached
+    /// from `stopService()`, where that wait is the stop hang the extraction exists to narrow. The
+    /// generation, the dedup key and the listener are guarded by `monitorStateLock`, so the bump is
+    /// immediate even while a callback is executing.
+    ///
+    /// The consumer is told, outside the queue, that no default interface remains. A callback that
+    /// was already past its checks may still publish the interface it observed once; that call
+    /// cannot be recalled without waiting for it, and the next start's seed replaces it. This is the
+    /// trade recorded in `docs/audits/2026-11-14-apple-ui-stability-closeout.md` §8 item 2b: a
+    /// bounded teardown at the cost of one possible late publish, not an unbounded wait.
+    ///
+    /// `nwMonitor` itself is deliberately left alone: assigning or clearing it from outside the lock
+    /// is the data race the lock exists to prevent, and an abandoned monitor whose generation is
+    /// retired can no longer publish anything - its callbacks fail the generation check - so the
+    /// observable damage is a monitor that outlives its owner by one teardown, not a corrupted one.
     func retireInterfaceMonitor() {
-        pathMonitorQueue.sync {
-            nwMonitorGeneration.retire()
-            lastNetworkPath = nil
-        }
+        monitorStateLock.lock()
+        nwMonitorGeneration.retire()
+        lastNetworkPath = nil
+        let listener = interfaceUpdateListener
+        interfaceUpdateListener = nil
+        monitorStateLock.unlock()
+        listener?.updateDefaultInterface("", interfaceIndex: -1, isExpensive: false, isConstrained: false)
     }
 
     func reset() {
         networkSettings = nil
-        // The same generation bump as `closeDefaultInterfaceMonitor`, and for the same reason: this is
-        // reached from `stopService()`, so it can land while a start's first callback is still queued.
-        // It runs on the monitor queue so the bump and the dedup key's clear are one step against a
-        // callback that is already executing.
+        // The same generation bump as `closeDefaultInterfaceMonitor`, and for the same reason: this
+        // is reached from `stopService()`, so it can land while a start's first callback is still
+        // queued. It no longer runs on the monitor queue - see `retireInterfaceMonitor()` - because
+        // that queue is where a wedged callback runs.
+        //
+        // This path runs after the caller closed the core service, so the final "no default
+        // interface" publish is suppressed: the listener's Box is gone and a call into it would be
+        // a use-after-stop. The generation bump still happens; nothing is delivered.
+        monitorStateLock.lock()
+        interfaceUpdateListener = nil
+        monitorStateLock.unlock()
         retireInterfaceMonitor()
         nwMonitor?.cancel()
         nwMonitor = nil
