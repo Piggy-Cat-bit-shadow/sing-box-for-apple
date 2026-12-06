@@ -26,9 +26,11 @@ public func profileEncodedColumns(_ profile: Profile) throws -> [String: Databas
 /// The columns GRDB would write for this profile, which is how `updateChanges` decides what to
 /// save.
 ///
-/// `databaseChanges` is a property on GRDB 7's `Record`, not a method. It is read here rather than
-/// re-derived: the comparison between `encode(to:)` and the fetched row is the library's, and a
-/// second implementation in the test package could disagree with the one the app runs.
+/// This calls the stub's top-level `databaseChanges(of:)` rather than `profile.databaseChanges`:
+/// the macOS compile unit does not resolve the `Record` property through a `Profile` instance (the
+/// stub's method shape and property shape were both rejected as "no member" on the runner), while
+/// top-level symbols from the same module do resolve. The implementation is still GRDB's
+/// comparison between `encode(to:)` and the fetched row, not a second one written here.
 public func profileDatabaseChanges(_ profile: Profile) throws -> [String: DatabaseValue?] {
-    profile.databaseChanges
+    databaseChanges(of: profile)
 }

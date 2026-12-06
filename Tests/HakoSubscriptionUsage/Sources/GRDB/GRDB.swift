@@ -278,6 +278,18 @@ open class Record {
     }
 }
 
+/// The record's changed columns, as a top-level function.
+///
+/// GRDB 7 spells this `Record.databaseChanges`, and that property is the implementation below -
+/// this only forwards to it. It exists because a client module that compiles a `Record` subclass
+/// does not necessarily resolve inherited members through that subclass: the profile test package
+/// on the macOS runner rejected both the stub's method shape and the stub's property shape as
+/// "no member", while top-level symbols from this module (`PersistenceContainer`, `DatabaseValue`,
+/// this function) resolve. Same implementation, one hop the caller can see.
+public func databaseChanges(of record: Record) -> [String: DatabaseValue?] {
+    record.databaseChanges
+}
+
 /// A database handle.
 ///
 /// The app's `Profile+Update.swift` reads the stored metadata timestamps through
