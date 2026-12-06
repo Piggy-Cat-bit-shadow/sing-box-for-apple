@@ -160,7 +160,7 @@
         func promoteOOMDraft(reply: @escaping (NSError?) -> Void)
         func triggerGoCrash(reply: @escaping (NSError?) -> Void)
         func triggerNativeCrash(reply: @escaping (NSError?) -> Void)
-        func installUpdatePackage(pkgPath: String, reply: @escaping (NSError?) -> Void)
+        func installUpdatePackage(fileHandle: FileHandle, reply: @escaping (NSError?) -> Void)
     }
 
     public enum RootHelperXPC {
@@ -189,6 +189,20 @@
             interface.setClasses(
                 endpointClasses,
                 for: #selector(RootHelperProtocol.startNeighborMonitor(callbackEndpoint:reply:)),
+                argumentIndex: 0,
+                ofReply: false
+            )
+            // The update package is passed as an open file handle, not as a path.
+            //
+            // A path lets the file be replaced between the download and the helper's copy: the
+            // helper opens whichever inode the path names at that moment. The handle pins the
+            // inode the app downloaded and verified. The classes for a non-collection argument
+            // still have to be registered - without this the receiver refuses to decode the
+            // message and invalidates the connection.
+            let updatePackageClasses = NSSet(array: [FileHandle.self]) as! Set<AnyHashable>
+            interface.setClasses(
+                updatePackageClasses,
+                for: #selector(RootHelperProtocol.installUpdatePackage(fileHandle:reply:)),
                 argumentIndex: 0,
                 ofReply: false
             )
@@ -299,9 +313,9 @@
             }
         }
 
-        public func installUpdatePackage(pkgPath: String) throws {
+        public func installUpdatePackage(fileHandle: FileHandle) throws {
             try callVoid("installUpdatePackage", timeout: .seconds(600)) { proxy, reply in
-                (proxy as! RootHelperProtocol).installUpdatePackage(pkgPath: pkgPath, reply: reply)
+                (proxy as! RootHelperProtocol).installUpdatePackage(fileHandle: fileHandle, reply: reply)
             }
         }
     }

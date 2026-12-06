@@ -128,7 +128,12 @@
 
                 if helperAvailable {
                     try await Task.detached {
-                        try RootHelperClient.shared.installUpdatePackage(pkgPath: pkgURL.path)
+                        // Open once and pass the descriptor across XPC. A path could be replaced
+                        // between the download and the helper's copy; the handle names the inode
+                        // that was downloaded and is verified below by the helper.
+                        let handle = try FileHandle(forReadingFrom: pkgURL)
+                        defer { try? handle.close() }
+                        try RootHelperClient.shared.installUpdatePackage(fileHandle: handle)
                     }.value
                 } else {
                     let authorization = authRef!

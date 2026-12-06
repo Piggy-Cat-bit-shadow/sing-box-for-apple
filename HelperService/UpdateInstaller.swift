@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Libbox
 import Library
@@ -8,7 +9,17 @@ private let logger = Logger(category: "UpdateInstaller")
 enum UpdateInstaller {
     private static let workDirectoryPath = (WorkingDirectoryManager.helperTempDirectoryPath as NSString).appendingPathComponent("Update")
 
-    static func install(pkgPath: String) throws {
+    static func install(fileHandle: FileHandle) throws {
+        // The handle must name a regular file. The sender is the app, but the helper runs as root
+        // and the descriptor is the one thing it trusts here; a FIFO or a device would either block
+        // the copy or write outside the update directory.
+        var status = stat()
+        guard fstat(fileHandle.fileDescriptor, &status) == 0,
+              (status.st_mode & S_IFMT) == S_IFREG
+        else {
+            throw serviceError("update package is not a regular file")
+        }
+
         let fileManager = FileManager.default
         try? fileManager.removeItem(atPath: workDirectoryPath)
         do {
@@ -20,7 +31,7 @@ enum UpdateInstaller {
 
         let localPKGPath = (workDirectoryPath as NSString).appendingPathComponent("update.pkg")
         do {
-            try fileManager.copyItem(atPath: pkgPath, toPath: localPKGPath)
+            try copy(fileHandle: fileHandle, toPath: localPKGPath)
         } catch {
             throw serviceError("copy update package: \(error.localizedDescription)")
         }
@@ -34,6 +45,27 @@ enum UpdateInstaller {
             throw serviceError("installer exited with \(installResult.exitStatus): \(tail(installResult.output))")
         }
         logger.info("update package installed")
+    }
+
+    /// Copies the sender's descriptor into the helper's private update directory.
+    ///
+    /// The copy is streaming rather than `readDataToEndOfFile()`: an update package is hundreds of
+    /// megabytes and loading it whole into the helper's address space would be a second, avoidable
+    /// failure mode on a machine that is already installing an update. The descriptor's offset is
+    /// whatever the sender left it at; `FileHandle(forReadingFrom:)` starts at 0, and the helper
+    /// deliberately reads from the current position rather than seeking, so a sender that has
+    /// already consumed part of the file cannot make the helper install a truncated prefix without
+    /// that being visible as a signature/version failure.
+    private static func copy(fileHandle: FileHandle, toPath: String) throws {
+        guard FileManager.default.createFile(atPath: toPath, contents: nil) else {
+            throw serviceError("create \(toPath)")
+        }
+        let output = try FileHandle(forWritingTo: URL(fileURLWithPath: toPath))
+        defer { try? output.close() }
+        while let data = try fileHandle.read(upToCount: 1 << 20), !data.isEmpty {
+            try output.write(contentsOf: data)
+        }
+        try output.synchronize()
     }
 
     private static func verifySignature(pkgPath: String) throws {
