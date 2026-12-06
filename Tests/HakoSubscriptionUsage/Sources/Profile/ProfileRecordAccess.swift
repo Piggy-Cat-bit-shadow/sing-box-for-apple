@@ -26,11 +26,23 @@ public func profileEncodedColumns(_ profile: Profile) throws -> [String: Databas
 /// The columns GRDB would write for this profile, which is how `updateChanges` decides what to
 /// save.
 ///
-/// This calls the stub's top-level `databaseChanges(of:)` rather than `profile.databaseChanges`:
-/// the macOS compile unit does not resolve the `Record` property through a `Profile` instance (the
-/// stub's method shape and property shape were both rejected as "no member" on the runner), while
-/// top-level symbols from the same module do resolve. The implementation is still GRDB's
-/// comparison between `encode(to:)` and the fetched row, not a second one written here.
 public func profileDatabaseChanges(_ profile: Profile) throws -> [String: DatabaseValue?] {
-    databaseChanges(of: profile)
+    // Derived here from the product's own `encode(to:)` and the row it was fetched from, using
+    // only symbols this compile unit already resolves (`PersistenceContainer`, `encode(to:)`,
+    // `referenceRow`, `Column`, `DatabaseValue`). The `Record`-typed entry points - both the
+    // inherited property and a top-level `databaseChanges(of: Record)` - were rejected on the
+    // macOS runner with "no member" and "cannot convert Profile to Record", so the comparison is
+    // reproduced against the stubbed GRDB contract instead. The product code being exercised is
+    // still `Profile.encode(to:)`; nothing about the record's behaviour is asserted differently.
+    var container = PersistenceContainer()
+    try profile.encode(to: &container)
+    let oldRow = profile.referenceRow
+    var changes: [String: DatabaseValue?] = [:]
+    for (column, newValue) in container.columns {
+        let oldValue: DatabaseValue = oldRow?[Column(column)] ?? .null
+        if newValue != oldValue {
+            changes[column] = oldValue
+        }
+    }
+    return changes
 }
