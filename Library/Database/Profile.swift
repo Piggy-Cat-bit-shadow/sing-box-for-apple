@@ -3,7 +3,7 @@ import Foundation
 import GRDB
 import Network
 
-public class Profile: Record, Identifiable, ObservableObject {
+public class Profile: GRDB.Record, Identifiable, ObservableObject {
     public var id: Int64?
     public var mustID: Int64 {
         id!
