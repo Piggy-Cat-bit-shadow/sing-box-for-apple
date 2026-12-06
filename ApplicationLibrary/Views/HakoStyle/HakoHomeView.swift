@@ -625,15 +625,33 @@ public struct HakoHomeView: View {
     private var statusCard: some View {
         StatusCard()
             .environmentObject(environments.commandClient)
-            .dashboardCardSurfaceStyle(.hako)
+            .dashboardCardSurface(Self.phonePairSurface)
             .frame(maxWidth: .infinity, alignment: .top)
     }
 
     private var connectionsCard: some View {
         ConnectionsCard()
             .environmentObject(environments.commandClient)
-            .dashboardCardSurfaceStyle(.hako)
+            .dashboardCardSurface(Self.phonePairSurface)
             .frame(maxWidth: .infinity, alignment: .top)
+    }
+
+    /// The tone the status/connections pair is drawn on.
+    ///
+    /// It is built here, in the phone's own namespace, rather than by a case name the shared card
+    /// would have to know: `DashboardCardView` obeys the builder and never names a HAKO type, which
+    /// is the boundary the UI audit enforces. The radius stays the card's own 16 and the separator
+    /// is suppressed, matching what these two cards drew before the tone was split out.
+    private static var phonePairSurface: DashboardCardSurfaceBuilder {
+        DashboardCardSurfaceBuilder { content in
+            HakoCardSurface(
+                fill: HakoProductPalette.system.card,
+                separator: .clear,
+                cornerRadius: 16
+            ) {
+                content
+            }
+        }
     }
 
     /// The two equal columns a paired card row uses.
@@ -647,13 +665,14 @@ public struct HakoHomeView: View {
 
     /// The system HTTP proxy, as the client's own toggle row inside a painted card.
     ///
-    /// Upstream's `HTTPProxyCard` with upstream's initialiser. The toggle is sent through
-    /// `OverviewViewModel.setSystemProxyEnabled`, the same method the card grid's own system-proxy
-    /// card calls, so the page does not grow a second way to change the proxy.
+    /// Upstream's `HTTPProxyCard` with the phone's surface supplied explicitly. The toggle is sent
+    /// through `OverviewViewModel.setSystemProxyEnabled`, the same method the card grid's own
+    /// system-proxy card calls, so the page does not grow a second way to change the proxy.
     ///
-    /// `surfaceStyle: .hako` is asked for here and only here: the card is shared with the
-    /// dashboard grid, and the card language on this page is this page's, so the phone opts in
-    /// rather than the card's default carrying HAKO into the iPad's and the desktop's cards.
+    /// The builder is populated here and only here: the card is shared with the dashboard grid,
+    /// and the card language on this page is this page's, so the phone opts in rather than the
+    /// card's default carrying HAKO into the iPad's and the desktop's cards. The shared type never
+    /// names the surface.
     private var httpProxyCard: some View {
         HTTPProxyCard(
             systemProxyAvailable: $systemProxyAvailable,
@@ -661,7 +680,15 @@ public struct HakoHomeView: View {
                 get: { systemProxyEnabledLocal },
                 set: { systemProxyEnabledLocal = $0 }
             ),
-            surfaceStyle: .hako
+            surface: DashboardCardSurfaceBuilder { content in
+                HakoCardSurface(
+                    fill: HakoProductPalette.system.card,
+                    separator: HakoProductPalette.system.separator,
+                    cornerRadius: HakoTheme.Radius.groupedSection
+                ) {
+                    content
+                }
+            }
         ) { enabled in
             await coordinator.setSystemProxyEnabled(enabled, profile: profile)
             // # Why the switch is re-read rather than trusted

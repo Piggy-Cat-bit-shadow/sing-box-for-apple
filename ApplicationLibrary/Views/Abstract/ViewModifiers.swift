@@ -188,7 +188,7 @@ public extension View {
     }
 }
 
-/// Which surface a `DashboardCardView` draws on.
+/// How a shared card is drawn on a page that owns its own surface language.
 ///
 /// This exists because `cardStyle()` draws *a material whose colour depends on the release and on
 /// how much content the card happens to hold*, which is fine for the dashboard grid that has always
@@ -196,35 +196,46 @@ public extension View {
 /// status/connections pair rendered as a much darker panel than the upload/download pair and than
 /// every other card on the page.
 ///
-/// The same class of problem was already met and fixed once, for `HTTPProxyCard` - see that type's
-/// `SurfaceStyle`, which is what this mirrors.
+/// # Why a builder instead of a style enum
 ///
-/// It is opt-in per card rather than set by the page, because the page's correct tone is the one
-/// its cards already show: a card that is already right must not be restyled to fix a card that is
-/// not. A container that sets it declares the tone for everything inside it, so a caller is free to
-/// scope it to the cards that need it.
-public enum DashboardCardSurfaceStyle: Sendable {
-    /// `cardStyle()` - what the dashboard grid has always drawn, and the default everywhere.
-    case standard
-    /// The page's own card tone, taken from `HakoProductPalette.system.card`.
-    case hako
+/// The page that owns the surface supplies the whole rendering, not a case name. `DashboardCardView`
+/// and `HTTPProxyCard` are shared with the iPad and the Mac; naming the phone's surface types in
+/// them would make a compile-time dependency from upstream-owned files into the phone's namespace,
+/// which is the boundary `scripts/dev/audit_apple_ui_boundary.py` exists to keep. The builder is
+/// created and populated in the phone's own files, where its types are allowed; the shared cards
+/// only see an erased `View`.
+///
+/// It is opt-in per card, because the page's correct tone is the one its cards already show: a card
+/// that is already right must not be restyled to fix a card that is not. A container that sets it
+/// declares the tone for everything inside it, so a caller is free to scope it to the cards that
+/// need it.
+public struct DashboardCardSurfaceBuilder {
+    private let build: (AnyView) -> AnyView
+
+    public init<Surface: View>(_ build: @escaping (AnyView) -> Surface) {
+        self.build = { AnyView(build($0)) }
+    }
+
+    public func callAsFunction(_ content: AnyView) -> AnyView {
+        build(content)
+    }
 }
 
-private struct DashboardCardSurfaceStyleKey: EnvironmentKey {
-    static let defaultValue: DashboardCardSurfaceStyle = .standard
+private struct DashboardCardSurfaceBuilderKey: EnvironmentKey {
+    static let defaultValue: DashboardCardSurfaceBuilder? = nil
 }
 
 public extension EnvironmentValues {
-    var dashboardCardSurfaceStyle: DashboardCardSurfaceStyle {
-        get { self[DashboardCardSurfaceStyleKey.self] }
-        set { self[DashboardCardSurfaceStyleKey.self] = newValue }
+    var dashboardCardSurface: DashboardCardSurfaceBuilder? {
+        get { self[DashboardCardSurfaceBuilderKey.self] }
+        set { self[DashboardCardSurfaceBuilderKey.self] = newValue }
     }
 }
 
 public extension View {
     /// Declares the surface every `DashboardCardView` inside this view draws on.
-    func dashboardCardSurfaceStyle(_ style: DashboardCardSurfaceStyle) -> some View {
-        environment(\.dashboardCardSurfaceStyle, style)
+    func dashboardCardSurface(_ builder: DashboardCardSurfaceBuilder?) -> some View {
+        environment(\.dashboardCardSurface, builder)
     }
 }
 

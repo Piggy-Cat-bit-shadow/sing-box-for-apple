@@ -1966,8 +1966,6 @@ REVIEWED_UPSTREAM_MODIFICATIONS = {
     "ApplicationLibrary/Views/Groups/GroupListViewModel.swift":
         "`testingItems`, the per-member half of a group latency sweep, which the phone's "
         "Proxies page reads to put a spinner on each row being measured; additive only",
-    "ApplicationLibrary/Views/Dashboard/Cards/ProfilePickerSheet.swift":
-        "the remaining-quota item, the two layout properties and the locale-sized relative time",
     "sing-box.xcodeproj/project.pbxproj":
         "`CFBundleDisplayName` for the SFI and SFM app targets",
 

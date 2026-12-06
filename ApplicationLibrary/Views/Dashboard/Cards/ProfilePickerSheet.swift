@@ -411,19 +411,8 @@ struct ProfilePickerSheet: View {
 
     private func updateProfile(_ profile: ProfilePreview) async {
         do {
-            let report = try await profile.origin.updateRemoteProfileReporting()
-            NSLog("profile update %@: %@", profile.name, report.localizedDescription)
+            try await profile.origin.updateRemoteProfile()
             environments.profileUpdate.send()
-            if report.isFailure {
-                alert = AlertState(action: "update remote profile", error: RemoteProfileUpdateAlertError(report: report))
-            } else if report.needsAttention {
-                // A saved-only, unconfirmed or superseded apply is not a failure, but it is not a
-                // clean update either. Show it in the same informational alert Hako already uses.
-                alert = AlertState(
-                    title: String(localized: "Update"),
-                    message: "\(profile.name): \(report.localizedDescription)"
-                )
-            }
         } catch {
             alert = AlertState(action: "update remote profile", error: error)
         }

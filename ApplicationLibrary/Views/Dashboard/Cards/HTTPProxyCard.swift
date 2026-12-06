@@ -2,48 +2,41 @@ import Library
 import SwiftUI
 
 public struct HTTPProxyCard: View {
-    /// The card surface this card is drawn on.
+    /// The card surface this card is drawn on, if the caller supplied one.
     ///
     /// HAKO is the phone's presentation layer and is not the shared component's own
     /// language, so the surface is the caller's choice rather than this type's default. A
-    /// caller that says nothing gets `.standard`, which is what this card looked like
+    /// caller that says nothing gets the standard surface, which is what this card looked like
     /// before the phone's page asked for anything - so `OverviewView` and the desktop's
     /// card grid, which share this type, are untouched by the phone's styling.
     ///
     /// Only the wrapper differs between the two. The row, the toggle, the bindings and the
-    /// toggle action below are one implementation, evaluated the same way in both cases.
-    public enum SurfaceStyle {
-        /// `DashboardCardView`, i.e. the dashboard's own `cardStyle()`.
-        case standard
-        /// The card language of the phone's HAKO pages - `HakoCardSurface`.
-        case hako
-    }
-
+    /// toggle action below are one implementation, evaluated the same way in both cases. The
+    /// builder is populated by the page that owns the surface, so no HAKO type is named here.
     @EnvironmentObject private var profile: ExtensionProfile
     @Binding private var systemProxyAvailable: Bool
     @Binding private var systemProxyEnabled: Bool
-    private let surfaceStyle: SurfaceStyle
+    private let surfaceBuilder: DashboardCardSurfaceBuilder?
     private let onToggle: (Bool) async -> Void
 
     public init(
         systemProxyAvailable: Binding<Bool>,
         systemProxyEnabled: Binding<Bool>,
-        surfaceStyle: SurfaceStyle = .standard,
+        surface: DashboardCardSurfaceBuilder? = nil,
         onToggle: @escaping (Bool) async -> Void
     ) {
         _systemProxyAvailable = systemProxyAvailable
         _systemProxyEnabled = systemProxyEnabled
-        self.surfaceStyle = surfaceStyle
+        surfaceBuilder = surface
         self.onToggle = onToggle
     }
 
     @ViewBuilder
     public var body: some View {
-        switch surfaceStyle {
-        case .standard:
+        if let surfaceBuilder {
+            surfaceBuilder(AnyView(cardContent))
+        } else {
             standardSurface
-        case .hako:
-            hakoSurface
         }
     }
 
@@ -55,24 +48,14 @@ public struct HTTPProxyCard: View {
         }
     }
 
-    /// The phone home's card language, which is where this card sits among HAKO cards: the
-    /// same painted surface the page's other cards are drawn with - `HakoProductPalette.system`
-    /// and `HakoTheme.Radius.groupedSection` - rather than `cardStyle()`. That surface is a
-    /// different material (a glass effect on the 26 releases), a different radius (16 against
-    /// the token's 26/20) and no hairline, which is what made this one card disagree with the
-    /// cards beneath it.
+    /// The inner content the page-owned surface wraps.
     ///
-    /// `DashboardCardView`'s own padding and width, so nothing but the surface changes.
-    private var hakoSurface: some View {
-        HakoCardSurface(
-            fill: HakoProductPalette.system.card,
-            separator: HakoProductPalette.system.separator,
-            cornerRadius: HakoTheme.Radius.groupedSection
-        ) {
-            content
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
+    /// `DashboardCardView`'s own padding and width, so nothing but the surface changes when a
+    /// caller supplies a builder.
+    private var cardContent: some View {
+        content
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// The card's one row: the icon and name, and the switch. The only implementation of
