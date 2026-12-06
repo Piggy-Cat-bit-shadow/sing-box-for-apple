@@ -172,20 +172,22 @@ final class ProfileRefreshIntegrationTests: XCTestCase {
         let persisted = Persisted()
         let lastUpdatedBefore = profile.lastUpdated
 
-        struct Rejected: Error {}
-
-        do {
-            try await profile.refreshRemoteProfile(
-                fetch: { _ in
-                    RemoteProfileResponse(content: "not a config", subscriptionUserInfo: "upload=999; download=999; total=999; expire=9")
-                },
-                validate: { _ in throw Rejected() },
-                persist: { persisted.record($0) }
-            )
-            XCTFail("a rejected configuration must throw")
-        } catch {
-            // expected
+        struct Rejected: LocalizedError {
+            var errorDescription: String? { "rejected" }
         }
+
+        // A refused body is a result, not a throw: `refreshRemoteProfile` returns the report and
+        // the throwing wrapper is `updateRemoteProfile`, which reports this same outcome as an
+        // error. Asserting the report keeps the "nothing was committed" half testable.
+        let report = try await profile.refreshRemoteProfile(
+            fetch: { _ in
+                RemoteProfileResponse(content: "not a config", subscriptionUserInfo: "upload=999; download=999; total=999; expire=9")
+            },
+            validate: { _ in throw Rejected() },
+            persist: { persisted.record($0) }
+        )
+        XCTAssertEqual(report.config, .invalidConfig("rejected"))
+        XCTAssertTrue(report.isFailure)
 
         XCTAssertEqual(persisted.count, 0, "a failed refresh committed metadata")
         XCTAssertEqual(profile.subscriptionInfo, old)
@@ -203,18 +205,19 @@ final class ProfileRefreshIntegrationTests: XCTestCase {
         let profile = makeRemoteProfile(path: path, subscriptionInfo: old)
         let persisted = Persisted()
 
-        struct Offline: Error {}
-
-        do {
-            try await profile.refreshRemoteProfile(
-                fetch: { _ in throw Offline() },
-                validate: { _ in },
-                persist: { persisted.record($0) }
-            )
-            XCTFail("a failed fetch must throw")
-        } catch {
-            // expected
+        struct Offline: LocalizedError {
+            var errorDescription: String? { "offline" }
         }
+
+        // Same shape as the rejected-configuration case above: the catch in
+        // `refreshRemoteProfile` turns a fetch error into a `.downloadFailed` report.
+        let report = try await profile.refreshRemoteProfile(
+            fetch: { _ in throw Offline() },
+            validate: { _ in },
+            persist: { persisted.record($0) }
+        )
+        XCTAssertEqual(report.config, .downloadFailed("offline"))
+        XCTAssertTrue(report.isFailure)
 
         XCTAssertEqual(persisted.count, 0)
         XCTAssertEqual(profile.subscriptionInfo, old)

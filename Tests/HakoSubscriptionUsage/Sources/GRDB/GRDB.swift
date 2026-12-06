@@ -246,16 +246,25 @@ open class Record {
 
     open func didInsert(_ inserted: InsertionSuccess) {}
 
-    /// Column name to the value it held before the change, matching GRDB's own semantics.
+    /// Column name to the value it held before the change, matching GRDB 7's own shape.
+    ///
+    /// This is a PROPERTY in GRDB 7.11.1 (`Record.databaseChanges`), not a method: the app never
+    /// calls it (its records persist through `updateChanges`), so the package is the only caller
+    /// and it must spell the API the way the real library does or a rename would go unnoticed.
     ///
     /// A column the encoded record has but the fetched row does not is treated as having held NULL,
     /// which is what the real `Row` reports for a column outside the `SELECT`: the two compare as
     /// different. Collapsing absent and NULL into the same value here would hide exactly the class
     /// of bug these tests exist to catch.
-    public func databaseChanges() throws -> [String: DatabaseValue?] {
+    public var databaseChanges: [String: DatabaseValue?] {
         let oldRow = referenceRow
         var changes: [String: DatabaseValue?] = [:]
-        for (column, newValue) in try PersistenceContainer(self) {
+        // `encode(to:)` is throwing in the real library too; a record that cannot encode has no
+        // changes to report, and `hasDatabaseChanges` is defined against that empty answer.
+        guard let container = try? PersistenceContainer(self) else {
+            return changes
+        }
+        for (column, newValue) in container {
             let oldValue: DatabaseValue = oldRow?[Column(column)] ?? .null
             if newValue != oldValue {
                 changes[column] = oldValue
@@ -265,6 +274,15 @@ open class Record {
     }
 
     public var hasDatabaseChanges: Bool {
-        (try? databaseChanges().isEmpty == false) ?? true
+        !databaseChanges.isEmpty
     }
+}
+
+/// A database handle.
+///
+/// The app's `Profile+Update.swift` reads the stored metadata timestamps through
+/// `Database.sharedWriter.read { db in ... }`; the package supplies that entry point itself (it has
+/// no database), so this only has to be the type that closure receives.
+public final class Database {
+    public init() {}
 }

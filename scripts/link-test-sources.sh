@@ -44,14 +44,26 @@ core=(
     # and names these types, so they are linked here as well as into the contract package below.
     "Library/Network/CommandScope.swift"
     "Library/Network/ExtensionApplyReceipt.swift"
+    # Both files above call `ExtensionSessionBinding.receiptMatches`. The link is committed today
+    # (it was the first half of making this package build), but naming it here is what lets a clean
+    # clone rebuild the package even if that link is ever lost.
+    "Library/Network/ExtensionSessionBinding.swift"
     "Library/Network/PlatformSettingsRevision.swift"
     "Library/Database/ProfileUpdateOwnership.swift"
+    # The provider-probe attribution rule: which daemon instance a refresh may still be credited to.
+    # `RemoteProviderRefreshTests` is the test, and it lives in the Core target, so the rule links
+    # into Core rather than into the profile package.
+    "Library/Database/ProviderTargetGuard.swift"
 )
 profile=(
     "Library/Database/Profile.swift"
     "Library/Database/Profile+Hashable.swift"
     "Library/Database/Profile+RW.swift"
     "Library/Database/Profile+Update.swift"
+    # `Profile+Update.swift` commits a body through `ProfileBodyStore`; without it the file that
+    # ships cannot be compiled into the package, and a stub would be a second implementation of
+    # what the tests are checking. Foundation-only, so it links like the profile record does.
+    "Library/Database/ProfileBodyStore.swift"
 )
 policy=(
     "Library/Network/ScreenStateObserver.swift"

@@ -61,4 +61,24 @@ public final class ExtensionProfile: @unchecked Sendable {
         _ = snapshot
         return nil
     }
+
+    /// The app's rule for "the reply says the document I sent is the one running", copied
+    /// verbatim from `Library/Network/ExtensionProfile.swift`: only `.applied` is a success, and
+    /// the failure messages are the ones a user sees.
+    public static func confirmApplied(_ outcome: ExtensionApplyOutcome) throws {
+        switch outcome {
+        case .applied:
+            return
+        case .recovered:
+            throw ExtensionApplyError(
+                message: "the new configuration failed and the service recovered to the saved one"
+            )
+        case .interrupted:
+            throw ExtensionApplyError(message: "the tunnel stopped and nothing is running")
+        case let .failed(reason, _):
+            throw ExtensionApplyError(message: reason)
+        case let .undetermined(reason):
+            throw ExtensionApplyError(message: reason)
+        }
+    }
 }

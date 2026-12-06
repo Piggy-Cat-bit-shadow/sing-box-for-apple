@@ -25,6 +25,10 @@ public func profileEncodedColumns(_ profile: Profile) throws -> [String: Databas
 
 /// The columns GRDB would write for this profile, which is how `updateChanges` decides what to
 /// save.
+///
+/// `databaseChanges` is a property on GRDB 7's `Record`, not a method. It is read here rather than
+/// re-derived: the comparison between `encode(to:)` and the fetched row is the library's, and a
+/// second implementation in the test package could disagree with the one the app runs.
 public func profileDatabaseChanges(_ profile: Profile) throws -> [String: DatabaseValue?] {
-    try profile.databaseChanges()
+    profile.databaseChanges
 }
