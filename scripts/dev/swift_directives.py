@@ -111,7 +111,7 @@ PLATFORMS: dict[str, dict] = {
 
 #: Conditions that select a *build* rather than a platform. A branch guarded by one of these is copied
 #: with its directive, and nothing inside it is evaluated or rewritten.
-BUILD_FLAGS = ("DEBUG", "JAILBREAK", "RELEASE", "TESTFLIGHT")
+BUILD_FLAGS = ("DEBUG", "JAILBREAK", "RELEASE", "TESTFLIGHT", "SELFSIGN")
 
 DIRECTIVE = re.compile(r"^([ \t]*)#(if|elseif|else|endif)\b[ \t]*(.*?)[ \t]*$")
 

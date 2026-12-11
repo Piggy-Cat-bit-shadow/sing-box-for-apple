@@ -24,7 +24,23 @@ public enum Variant {
         public static let inDebug = false
     #endif
 
-    #if os(macOS) || DEBUG || JAILBREAK || TESTFLIGHT
+    /// Whether this build is the App Store distribution, and therefore may not use a
+    /// loopback address.
+    ///
+    /// # Why `SELFSIGN` is in this list
+    ///
+    /// The upstream condition answers "is this a TestFlight or non-shipping build?" from the
+    /// macros Xcode's own Release configuration sets. This fork also ships a Release build that
+    /// is NOT the App Store one: `build-ios-ipa.sh` (unsigned and development-signed) and
+    /// `scripts/experiment/build-ios-selfsign-ipa.sh` both archive `-configuration Release` with
+    /// no `DEBUG`, so upstream's `#else` branch would classify them as App Store builds and break
+    /// their loopback - a product regression in an artifact the App Store never sees.
+    ///
+    /// None of those scripts sets a macro of its own, so the classifier would have to guess.
+    /// `SELFSIGN` is therefore passed explicitly by those builders and by nothing else: the real
+    /// App Store archive (`xcodebuild archive` with no `TESTFLIGHT` and no `SELFSIGN`) is still
+    /// the only build that answers true.
+    #if os(macOS) || DEBUG || JAILBREAK || TESTFLIGHT || SELFSIGN
         public static let underAppStore = false
     #else
         public static let underAppStore = true
