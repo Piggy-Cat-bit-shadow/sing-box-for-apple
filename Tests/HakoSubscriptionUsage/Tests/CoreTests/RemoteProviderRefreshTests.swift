@@ -130,6 +130,21 @@ final class RemoteProviderRefreshTests: XCTestCase {
                        "the provider refresh is bound to the instance the apply confirmed")
     }
 
+    /// A refusal whose description is STABLE on every locale.
+    ///
+    /// The assertion below is "the cause survives", and the applier carries the cause as
+    /// `error.localizedDescription` (`RemoteRefreshApplier.swift:202`). For a bare
+    /// `NSError(domain: "test", code: 1)` that string is LOCALIZED: on the zh-Hans macOS runner it is
+    /// `未能完成操作。（test错误1。）`, which contains no ASCII `test error 1` at all, so the assertion
+    /// failed on a correct implementation. That is the difference between testing "the cause is kept"
+    /// and testing the runner's locale.
+    ///
+    /// A `LocalizedError` with its own `errorDescription` answers the same question and is
+    /// deterministic on every platform.
+    struct RefusedReload: LocalizedError {
+        var errorDescription: String? { "test error 1" }
+    }
+
     /// A refused reload leaves the provider half alone.
     ///
     /// The older version of this test asserted the opposite - that a failed apply still probed the
@@ -142,7 +157,7 @@ final class RemoteProviderRefreshTests: XCTestCase {
             applyMetadata: {},
             persist: {},
             commitBody: { _ in .committed(newRevision: "test") },
-            reloadService: { _ in throw NSError(domain: "test", code: 1) },
+            reloadService: { _ in throw RefusedReload() },
             refreshProviders: { _ in
                 probes += 1
                 return .notRunning
