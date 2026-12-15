@@ -52,6 +52,7 @@
 //      }
 //
 
+import Perception
 import Library
 import SwiftUI
 
@@ -113,6 +114,7 @@ private struct HakoSheetContainer<Content: View>: View {
     }
 
     var body: some View {
+        WithPerceptionTracking {
         #if os(iOS) || os(tvOS)
             NavigationStackCompat {
                 content
@@ -121,6 +123,7 @@ private struct HakoSheetContainer<Content: View>: View {
         #else
             content
         #endif
+        }
     }
 }
 
@@ -130,8 +133,10 @@ public struct HakoGroupsSheetContent: View {
     public init() {}
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoSheetContainer {
             HakoGroupListView()
+        }
         }
     }
 }
@@ -142,8 +147,10 @@ public struct HakoConnectionsSheetContent: View {
     public init() {}
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoSheetContainer {
             HakoConnectionListView()
+        }
         }
     }
 }
@@ -161,14 +168,16 @@ public struct HakoConnectionsSheetContent: View {
 /// for the title, and the menu already owns it.
 @MainActor
 public struct HakoNewProfileSheetContent: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
 
     public init() {}
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoSheetContainer {
             HakoNewProfileMenuView()
-                .environmentObject(environments)
+                .environmentModel(environments)
+        }
         }
     }
 }

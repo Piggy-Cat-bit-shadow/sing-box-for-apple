@@ -26,6 +26,7 @@
 //  shell has to know about.
 //
 
+import Perception
 import SwiftUI
 
 /// The first-level destinations of the touch client.
@@ -224,6 +225,7 @@ public struct HakoPrimaryShell: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         TabView(selection: primarySelection) {
             ForEach(HakoPrimaryTab.allCases) { primary in
                 NavigationStackCompat {
@@ -263,6 +265,7 @@ public struct HakoPrimaryShell: View {
                 .accessibilityIdentifier("hako.tab.\(primary.rawValue)")
                 .badge(primary == .tools ? toolsBadge : 0)
             }
+        }
         }
     }
 

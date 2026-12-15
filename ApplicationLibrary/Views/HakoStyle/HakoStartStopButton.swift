@@ -27,13 +27,14 @@
 //  script. See `docs/audits/2026-11-14-apple-ui-stability-closeout.md` §9.
 //
 
+import Perception
 import Library
 import NetworkExtension
 import SwiftUI
 
 @MainActor
 public struct HakoStartStopButton: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
     private let showsRuntimeDuration: Bool
 
     /// What to do when there is no tunnel profile yet.
@@ -57,6 +58,7 @@ public struct HakoStartStopButton: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Group {
             if let profile = environments.extensionProfile {
                 // Starting needs a profile; installing does not. The `.disabled` below used to
@@ -67,7 +69,7 @@ public struct HakoStartStopButton: View {
                     showsRuntimeDuration: showsRuntimeDuration,
                     isCompact: isCompact
                 )
-                    .environmentObject(profile)
+                    .environmentModel(profile)
                     .disabled(environments.emptyProfiles)
             } else {
                 Button {
@@ -87,11 +89,12 @@ public struct HakoStartStopButton: View {
                 .accessibilityIdentifier("hako.home.connection.action")
             }
         }
+        }
     }
 
     private struct HakoToggleConnectionButton: View {
-        @EnvironmentObject private var environments: ExtensionEnvironments
-        @EnvironmentObject private var profile: ExtensionProfile
+        @EnvironmentModel private var environments: ExtensionEnvironments
+        @EnvironmentModel private var profile: ExtensionProfile
         @State private var alert: AlertState?
         @State private var currentTime = Date()
         @State private var isStarting = false
@@ -154,6 +157,7 @@ public struct HakoStartStopButton: View {
         }
 
         var body: some View {
+            WithPerceptionTracking {
             // The reference's action: one full-width button that names what it will do, filled
             // when it will connect and destructive-toned when it will disconnect, with a
             // progress line while it is working. Ours was a compact icon button beside the
@@ -305,6 +309,7 @@ public struct HakoStartStopButton: View {
                         }
                     }
                 }
+            }
         }
 
         private var runtimeDuration: String? {

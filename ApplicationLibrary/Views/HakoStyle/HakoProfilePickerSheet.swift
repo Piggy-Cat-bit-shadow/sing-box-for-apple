@@ -36,13 +36,14 @@
 //  `scripts/dev/check_hako_profile_switch.py` fails if that call comes back.
 //
 
+import Perception
 import Library
 import QRCode
 import SwiftUI
 
 @MainActor
 struct HakoProfilePickerSheet: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
     @Environment(\.dismiss) private var dismiss
 
     @Binding var profileList: [ProfilePreview]
@@ -83,6 +84,7 @@ struct HakoProfilePickerSheet: View {
         #endif
     }
     var body: some View {
+        WithPerceptionTracking {
         // The original branches on the platform here, not inside a version check: its `iOSBody`
         // and `legacyIOSBody` are both iOS-only, and the Mac has `nonIOSBody`. The port kept only
         // the iOS pair, which is why every unguarded `editMode` below had no Mac counterpart to
@@ -98,6 +100,7 @@ struct HakoProfilePickerSheet: View {
         #else
             nonIOSBody
         #endif
+        }
     }
 
     // The original keeps every one of these behind `#if os(iOS)` (its lines 51-133): `iOSBody`,
@@ -155,13 +158,13 @@ struct HakoProfilePickerSheet: View {
                     environments.profileUpdate.send()
                 }, content: {
                     HakoNewProfileSheetContent()
-                        .environmentObject(environments)
+                        .environmentModel(environments)
                 })
                 .sheet(item: $profileToEdit) { profile in
                     NavigationSheet(title: "Edit Profile") {
                         HakoEditProfileView()
-                            .environmentObject(profile)
-                            .environmentObject(environments)
+                            .environmentModel(profile)
+                            .environmentModel(environments)
                             .hakoModalClose()
                     }
                 }
@@ -203,7 +206,7 @@ struct HakoProfilePickerSheet: View {
                             await updateProfile(profile)
                         }
                     )
-                    .environmentObject(environments)
+                    .environmentModel(environments)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
@@ -226,8 +229,8 @@ struct HakoProfilePickerSheet: View {
                 .sheet(item: $profileToEdit) { profile in
                     NavigationSheet(title: "Edit Profile") {
                         HakoEditProfileView()
-                            .environmentObject(profile)
-                            .environmentObject(environments)
+                            .environmentModel(profile)
+                            .environmentModel(environments)
                             .hakoModalClose()
                     }
                 }
@@ -274,8 +277,8 @@ struct HakoProfilePickerSheet: View {
                 .sheet(item: $profileToEdit) { profile in
                     NavigationSheet {
                         HakoEditProfileView()
-                            .environmentObject(profile)
-                            .environmentObject(environments)
+                            .environmentModel(profile)
+                            .environmentModel(environments)
                     }
                     .frame(minWidth: 500, minHeight: 400)
                 }
@@ -306,7 +309,7 @@ struct HakoProfilePickerSheet: View {
                             await updateProfile(profile)
                         }
                     )
-                    .environmentObject(environments)
+                    .environmentModel(environments)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
@@ -348,7 +351,7 @@ struct HakoProfilePickerSheet: View {
                             await updateProfile(profile)
                         }
                     )
-                    .environmentObject(environments)
+                    .environmentModel(environments)
                 }
                 .onMove(perform: legacyMoveProfile)
                 .onDelete(perform: legacyDeleteProfile)
@@ -373,7 +376,7 @@ struct HakoProfilePickerSheet: View {
                             await updateProfile(profile)
                         }
                     )
-                    .environmentObject(environments)
+                    .environmentModel(environments)
                 }
             }
         }
@@ -627,7 +630,7 @@ private extension View {
 // state behind `#if os(tvOS)`. The Mac reaches it from the shared `listContent`, which is why an
 // outer guard here would break the platform the guards are distinguishing.
 private struct HakoProfilePickerRow: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
     @Environment(\.locale) private var locale
 
     // The original guards this property with `#if !os(macOS)` (its lines 508-510): `EditMode` is
@@ -672,7 +675,9 @@ private struct HakoProfilePickerRow: View {
     #endif
 
     var body: some View {
+        WithPerceptionTracking {
             defaultBody
+        }
     }
 
 
@@ -926,7 +931,7 @@ private struct HakoProfilePickerRow: View {
     // rather than behind a per-member condition, and the Mac has no pre-26 layout to serve.
     #if os(iOS)
     private struct LegacyProfilePickerRow: View {
-        @EnvironmentObject private var environments: ExtensionEnvironments
+        @EnvironmentModel private var environments: ExtensionEnvironments
         @Environment(\.editMode) private var editMode
         let profile: ProfilePreview
         let isSelected: Bool
@@ -951,6 +956,7 @@ private struct HakoProfilePickerRow: View {
         #endif
 
         var body: some View {
+            WithPerceptionTracking {
             Group {
                 if isEditing {
                     editingBody
@@ -959,6 +965,7 @@ private struct HakoProfilePickerRow: View {
                 }
             }
             .transaction { $0.animation = nil }
+            }
         }
 
         private var editingBody: some View {
@@ -1179,11 +1186,13 @@ private struct HakoProfileMetadata: View {
     let profile: ProfilePreview
 
     var body: some View {
+        WithPerceptionTracking {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             metadata(now: context.date)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
+        }
     }
 
     private func metadata(now: Date) -> some View {

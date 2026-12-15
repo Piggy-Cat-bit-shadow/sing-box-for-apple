@@ -2,26 +2,28 @@ import Foundation
 import Libbox
 import Library
 import os
+import Perception
 import SwiftUI
 
 private let logger = Logger(category: "NewProfileViewModel")
 
 @MainActor
+@Perceptible
 public final class NewProfileViewModel: BaseViewModel {
-    @Published public var isSaving = false
-    @Published public var createSucceeded = false
-    @Published public var profileName = ""
+    public var isSaving = false
+    public var createSucceeded = false
+    public var profileName = ""
     #if !os(tvOS)
-        @Published public var profileType = ProfileType.local
+        public var profileType = ProfileType.local
     #else
-        @Published public var profileType = ProfileType.remote
+        public var profileType = ProfileType.remote
     #endif
-    @Published public var fileImport = false
-    @Published public var fileURL: URL?
-    @Published public var remotePath = ""
-    @Published public var autoUpdate = true
-    @Published public var autoUpdateInterval: Int32 = 60
-    @Published public var pickerPresented = false
+    public var fileImport = false
+    public var fileURL: URL?
+    public var remotePath = ""
+    public var autoUpdate = true
+    public var autoUpdateInterval: Int32 = 60
+    public var pickerPresented = false
 
     public let isImport: Bool
 
@@ -231,19 +233,11 @@ public final class NewProfileViewModel: BaseViewModel {
 
         var schedulingError: Error?
         if profileType == .remote {
-            #if os(iOS) || os(tvOS)
-                do {
-                    try UIProfileUpdateTask.configure()
-                } catch {
-                    schedulingError = error
-                }
-            #else
-                do {
-                    try await ProfileUpdateTask.configure()
-                } catch {
-                    schedulingError = error
-                }
-            #endif
+            do {
+                try await ProfileUpdateTask.configure()
+            } catch {
+                schedulingError = error
+            }
         }
 
         // Return the profile object which now has its ID set by GRDB

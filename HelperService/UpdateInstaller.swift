@@ -9,17 +9,16 @@ private let logger = Logger(category: "UpdateInstaller")
 enum UpdateInstaller {
     private static let workDirectoryPath = (WorkingDirectoryManager.helperTempDirectoryPath as NSString).appendingPathComponent("Update")
 
-    static func install(fileHandle: FileHandle) throws {
+    static func install(package: FileHandle) throws {
         // The handle must name a regular file. The sender is the app, but the helper runs as root
         // and the descriptor is the one thing it trusts here; a FIFO or a device would either block
         // the copy or write outside the update directory.
         var status = stat()
-        guard fstat(fileHandle.fileDescriptor, &status) == 0,
+        guard fstat(package.fileDescriptor, &status) == 0,
               (status.st_mode & S_IFMT) == S_IFREG
         else {
             throw serviceError("update package is not a regular file")
         }
-
         let fileManager = FileManager.default
         try? fileManager.removeItem(atPath: workDirectoryPath)
         do {
@@ -31,7 +30,7 @@ enum UpdateInstaller {
 
         let localPKGPath = (workDirectoryPath as NSString).appendingPathComponent("update.pkg")
         do {
-            try copy(fileHandle: fileHandle, toPath: localPKGPath)
+            try copy(fileHandle: package, toPath: localPKGPath)
         } catch {
             throw serviceError("copy update package: \(error.localizedDescription)")
         }

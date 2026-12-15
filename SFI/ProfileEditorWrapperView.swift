@@ -1,5 +1,7 @@
 import ApplicationLibrary
 import Libbox
+import Library
+import Perception
 import SwiftUI
 
 struct ProfileEditorWrapperView: View {
@@ -21,43 +23,45 @@ struct ProfileEditorWrapperView: View {
     /// for the restyle. `MacLibrary` has its own copy of this file and is unaffected.
     var restyled: Bool = false
 
-    @StateObject private var controller = RunestoneEditorController()
+    @StateModel private var controller = RunestoneEditorController()
     @State private var configurationError: String?
     @State private var validationTask: Task<Void, Never>?
 
     var body: some View {
-        VStack(spacing: 0) {
-            RunestoneTextView(text: $text, isEditable: isEditable, controller: controller)
+        WithPerceptionTracking {
+            VStack(spacing: 0) {
+                RunestoneTextView(text: $text, isEditable: isEditable, controller: controller)
 
-            if isEditable {
-                if restyled {
-                    HakoEditorToolbarView(
-                        canUndo: controller.canUndo,
-                        canRedo: controller.canRedo,
-                        onUndo: { controller.undo() },
-                        onRedo: { controller.redo() },
-                        onFormat: { formatConfiguration() },
-                        onInsertSymbol: { controller.insertSymbol($0) },
-                        configurationError: configurationError,
-                        onDismissError: { configurationError = nil }
-                    )
-                } else {
-                    EditorToolbarView(
-                        canUndo: controller.canUndo,
-                        canRedo: controller.canRedo,
-                        onUndo: { controller.undo() },
-                        onRedo: { controller.redo() },
-                        onFormat: { formatConfiguration() },
-                        onInsertSymbol: { controller.insertSymbol($0) },
-                        configurationError: configurationError,
-                        onDismissError: { configurationError = nil }
-                    )
+                if isEditable {
+                    if restyled {
+                        HakoEditorToolbarView(
+                            canUndo: controller.canUndo,
+                            canRedo: controller.canRedo,
+                            onUndo: { controller.undo() },
+                            onRedo: { controller.redo() },
+                            onFormat: { formatConfiguration() },
+                            onInsertSymbol: { controller.insertSymbol($0) },
+                            configurationError: configurationError,
+                            onDismissError: { configurationError = nil }
+                        )
+                    } else {
+                        EditorToolbarView(
+                            canUndo: controller.canUndo,
+                            canRedo: controller.canRedo,
+                            onUndo: { controller.undo() },
+                            onRedo: { controller.redo() },
+                            onFormat: { formatConfiguration() },
+                            onInsertSymbol: { controller.insertSymbol($0) },
+                            configurationError: configurationError,
+                            onDismissError: { configurationError = nil }
+                        )
+                    }
                 }
             }
-        }
-        .onChangeCompat(of: text) {
-            if isEditable {
-                scheduleValidation()
+            .onChangeCompat(of: text) {
+                if isEditable {
+                    scheduleValidation()
+                }
             }
         }
     }

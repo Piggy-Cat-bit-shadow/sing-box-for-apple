@@ -47,6 +47,7 @@
                     .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             }
             public var body: some View {
+                WithPerceptionTracking {
                 List {
                     if searchText.isEmpty {
                         ForEach(groupedKeys, id: \.self) { letter in
@@ -69,6 +70,7 @@
                     #if !os(macOS)
                     .navigationBarTitleDisplayMode(.inline)
                     #endif
+                }
             }
             private func themeRow(_ theme: GhosttyThemeDefinition) -> some View {
                 Button {

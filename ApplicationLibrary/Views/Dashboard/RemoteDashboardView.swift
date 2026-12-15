@@ -1,14 +1,13 @@
-import Combine
 import Library
+import Perception
 import SwiftUI
 
 @MainActor
 public struct RemoteDashboardView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
     private let commandClient: CommandClient
-    @ObservedObject private var cardConfiguration: DashboardCardConfiguration
-    @State private var isConnected = false
+    private let cardConfiguration: DashboardCardConfiguration
 
     #if os(tvOS)
         @State private var showCardManagement = false
@@ -20,149 +19,116 @@ public struct RemoteDashboardView: View {
 
     public init(commandClient: CommandClient, cardConfiguration: DashboardCardConfiguration) {
         self.commandClient = commandClient
-        _cardConfiguration = ObservedObject(wrappedValue: cardConfiguration)
+        self.cardConfiguration = cardConfiguration
     }
 
     public var body: some View {
-        Group {
-            if isConnected {
-                ScrollView {
-                    cardGrid
-                        .padding()
-                        .environmentObject(commandClient)
-                }
-            } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .onAppear {
-            environments.connect()
-        }
-        .onChangeCompat(of: scenePhase) { phase in
-            guard phase == .active else {
-                return
-            }
-            environments.connect()
-        }
-        .onReceive(commandClient.$isConnected.combineLatest(commandClient.$isReconnecting).map { $0 && !$1 }) { newValue in
-            if isConnected != newValue {
-                isConnected = newValue
-            }
-        }
-        #if os(tvOS)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarLeading) {
-                NavigationButtonsView(
-                    showGroupsButton: buttonState.showGroupsButton,
-                    showConnectionsButton: buttonState.showConnectionsButton,
-                    groupsCount: buttonState.groupsCount,
-                    connectionsCount: buttonState.connectionsCount,
-                    onGroupsTap: { showGroups = true },
-                    onConnectionsTap: { showConnections = true }
-                )
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    showCardManagement = true
-                } label: {
-                    Image(systemName: "square.grid.2x2")
-                }
-                Button {
-                    showRemoteControl = true
-                } label: {
-                    Image(systemName: "antenna.radiowaves.left.and.right")
-                }
-                Button {
-                    environments.exitRemoteControl()
-                } label: {
-                    Image(systemName: "antenna.radiowaves.left.and.right.slash")
+        WithPerceptionTracking {
+            Group {
+                if commandClient.isConnected, !commandClient.isReconnecting {
+                    DashboardCardGrid(cards: cardConfiguration.orderedEnabledCards.filter(shouldShowCard), content: cardView)
+                        .environmentModel(commandClient)
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-        }
-        .navigationDestination(isPresented: $showGroups) {
-            GroupListView()
-                .navigationTitle("Groups")
-                .toolbar {
-                    ToolbarItemGroup(placement: .topBarLeading) {
-                        BackButton()
-                    }
+            .onAppear {
+                environments.connect()
+            }
+            .onChangeCompat(of: scenePhase) { phase in
+                guard phase == .active else {
+                    return
                 }
-        }
-        .navigationDestination(isPresented: $showConnections) {
-            ConnectionListView()
-                .navigationTitle("Connections")
-                .toolbar {
-                    ToolbarItemGroup(placement: .topBarLeading) {
-                        BackButton()
-                    }
-                }
-        }
-        .navigationDestination(isPresented: $showCardManagement) {
-            CardManagementView(onDisappear: {
-                Task { await cardConfiguration.reload() }
-            })
-            .navigationTitle("Dashboard Items")
+                environments.connect()
+            }
+            #if os(tvOS)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
-                    BackButton()
+                    NavigationButtonsView(
+                        showGroupsButton: buttonState.showGroupsButton,
+                        showConnectionsButton: buttonState.showConnectionsButton,
+                        groupsCount: buttonState.groupsCount,
+                        connectionsCount: buttonState.connectionsCount,
+                        onGroupsTap: { showGroups = true },
+                        onConnectionsTap: { showConnections = true }
+                    )
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        showCardManagement = true
+                    } label: {
+                        Image(systemName: "square.grid.2x2")
+                    }
+                    Button {
+                        showRemoteControl = true
+                    } label: {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                    }
+                    Button {
+                        environments.exitRemoteControl()
+                    } label: {
+                        Image(systemName: "antenna.radiowaves.left.and.right.slash")
+                    }
                 }
             }
-        }
-        .navigationDestination(isPresented: $showRemoteControl) {
-            RemoteControlView()
+            .navigationDestination(isPresented: $showGroups) {
+                GroupListView()
+                    .navigationTitle("Groups")
+                    .toolbar {
+                        ToolbarItemGroup(placement: .topBarLeading) {
+                            BackButton()
+                        }
+                    }
+            }
+            .navigationDestination(isPresented: $showConnections) {
+                ConnectionListView()
+                    .navigationTitle("Connections")
+                    .toolbar {
+                        ToolbarItemGroup(placement: .topBarLeading) {
+                            BackButton()
+                        }
+                    }
+            }
+            .navigationDestination(isPresented: $showCardManagement) {
+                CardManagementView(onDisappear: {
+                    Task { await cardConfiguration.reload() }
+                })
+                .navigationTitle("Dashboard Items")
                 .toolbar {
                     ToolbarItemGroup(placement: .topBarLeading) {
                         BackButton()
                     }
                 }
-        }
-        .onReceive(commandClient.$groups) { _ in
-            updateButtonVisibility()
-        }
-        .onReceive(commandClient.$isConnected) { _ in
-            updateButtonVisibility()
-        }
-        .onAppear {
-            updateButtonVisibility()
-        }
-        #endif
-    }
-
-    #if os(tvOS)
-        private func updateButtonVisibility() {
-            var newState = buttonState
-            newState.update(remoteClient: commandClient)
-            if newState != buttonState {
-                buttonState = newState
             }
-        }
-    #endif
-
-    @ViewBuilder
-    private var cardGrid: some View {
-        let visibleCards = cardConfiguration.orderedEnabledCards.filter(shouldShowCard)
-        let groupedCards = DashboardCard.groupIntoRows(visibleCards)
-
-        VStack(spacing: 16) {
-            ForEach(Array(groupedCards.enumerated()), id: \.offset) { _, group in
-                if group.count == 2 {
-                    HStack(spacing: 16) {
-                        cardView(for: group[0])
-                            .frame(maxWidth: .infinity)
-                        cardView(for: group[1])
-                            .frame(maxWidth: .infinity)
+            .navigationDestination(isPresented: $showRemoteControl) {
+                RemoteControlView()
+                    .toolbar {
+                        ToolbarItemGroup(placement: .topBarLeading) {
+                            BackButton()
+                        }
                     }
-                } else {
-                    cardView(for: group[0])
+            }
+            .task {
+                for await state in Perceptions({
+                    var state = ButtonVisibilityState()
+                    state.update(remoteClient: commandClient)
+                    return state
+                }) {
+                    if state != buttonState {
+                        buttonState = state
+                    }
                 }
             }
+            #endif
         }
     }
 
     private func shouldShowCard(_ card: DashboardCard) -> Bool {
         switch card {
-        case .status, .connections, .uploadTraffic, .downloadTraffic, .clashMode:
+        case .clashMode:
+            return commandClient.clashModeList.count > 1
+        case .status, .connections, .uploadTraffic, .downloadTraffic:
             return true
         case .httpProxy, .profile:
             return false

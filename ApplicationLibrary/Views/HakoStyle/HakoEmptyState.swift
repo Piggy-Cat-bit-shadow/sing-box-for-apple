@@ -23,6 +23,7 @@
 //  worse than no parameter, because the next reader assumes it does something.
 //
 
+import Perception
 import SwiftUI
 
 /// The state a page shows when it has nothing to show, or is waiting for something.
@@ -47,6 +48,7 @@ public struct HakoEmptyState: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         VStack(spacing: HakoTheme.Spacing.row) {
             if isBusy {
                 ProgressView()
@@ -74,6 +76,7 @@ public struct HakoEmptyState: View {
         .padding(.horizontal, HakoTheme.Spacing.section)
         .padding(.vertical, 40)
         .accessibilityElement(children: .combine)
+        }
     }
 }
 
@@ -94,9 +97,11 @@ public struct HakoCardEmptyState: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoEmptyState(symbol: symbol, title: title, message: message)
             .frame(maxWidth: .infinity)
             .listRowSeparator(.hidden)
+        }
     }
 }
 
@@ -114,9 +119,11 @@ public struct HakoSelectionMark: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
             .font(.body)
             .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.35))
             .accessibilityLabel(isSelected ? Text("Selected") : Text(""))
+        }
     }
 }

@@ -41,6 +41,7 @@
 //  and a second card painted inside it is a card inside a card.
 //
 
+import Perception
 import SwiftUI
 
 /// A painted card: the root and workspace pages' section body.
@@ -63,10 +64,12 @@ public struct HakoCardSurface<Content: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         content
             .background(shape.fill(fill))
             .clipShape(shape)
             .overlay(shape.stroke(separator.opacity(HakoTheme.Opacity.cardBorder), lineWidth: 0.5))
+        }
     }
 
     private var shape: RoundedRectangle {
@@ -99,6 +102,7 @@ public struct HakoPageSection<Content: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         VStack(alignment: .leading, spacing: HakoTheme.Spacing.compact) {
             if let title {
                 Text(title)
@@ -125,6 +129,7 @@ public struct HakoPageSection<Content: View>: View {
                 HakoFootnote(footnote)
             }
         }
+        }
     }
 }
 
@@ -149,6 +154,7 @@ public struct HakoSettingsSection<Content: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Section {
             content
         } header: {
@@ -159,6 +165,7 @@ public struct HakoSettingsSection<Content: View>: View {
             if let footnote {
                 Text(footnote)
             }
+        }
         }
     }
 }
@@ -182,6 +189,7 @@ public struct HakoRowDivider: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         if !HakoPlatformLayout.pageUsesSystemSettingsIdiom {
             if let leadingInset {
                 Divider()
@@ -191,6 +199,7 @@ public struct HakoRowDivider: View {
                 Divider()
                     .padding(.trailing, trailingInset ?? 0)
             }
+        }
         }
     }
 }

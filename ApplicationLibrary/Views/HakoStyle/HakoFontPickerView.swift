@@ -34,7 +34,7 @@
             // same reason, and its `init` assigns `_selected` and nothing else so it cannot hit the case
             // where the type is absent.
             #if os(iOS)
-                @StateObject private var fontStore = ImportedFontStore.shared
+                @StateModel private var fontStore = ImportedFontStore.shared
                 @State private var showFileImporter = false
                 @State private var alert: AlertState?
                 @State private var editMode: EditMode = .inactive
@@ -46,6 +46,7 @@
                 pool = Self.monospacedFamilies()
             }
             public var body: some View {
+                WithPerceptionTracking {
                 List {
                     if searchText.isEmpty {
                         Section {
@@ -124,6 +125,7 @@
                         handleFontImport(result)
                     }
                     #endif
+                }
             }
             private func familyRow(name: String, label: String) -> some View {
                 Button {

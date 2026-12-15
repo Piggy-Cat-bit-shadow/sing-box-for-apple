@@ -1,14 +1,15 @@
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 public struct ConnectionsCard: View {
-    @EnvironmentObject private var commandClient: CommandClient
+    @EnvironmentModel private var commandClient: CommandClient
 
     public init() {}
 
     public var body: some View {
-        DashboardCardView(title: "") {
+        WithPerceptionTracking {
             VStack(alignment: .leading, spacing: 8) {
                 DashboardCardHeader(icon: "link.circle.fill", title: "Connections")
                 if Variant.screenshotMode {

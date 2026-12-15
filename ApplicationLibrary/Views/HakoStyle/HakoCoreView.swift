@@ -17,6 +17,7 @@
 //  See `docs/audits/2026-11-14-apple-ui-stability-closeout.md` §9.
 //
 
+import Perception
 import Libbox
 import Library
 import SwiftUI
@@ -33,7 +34,7 @@ import SwiftUI
 @MainActor
 public struct HakoCoreView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
     @State private var isLoading = true
     @State private var alert: AlertState?
 
@@ -56,6 +57,7 @@ public struct HakoCoreView: View {
     public init() {}
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoSettingsScaffold(title: String(localized: "Core")) {
             if isLoading {
                 HakoLoadingState()
@@ -88,6 +90,7 @@ public struct HakoCoreView: View {
             Task {
                 await refreshWorkingDirectorySize()
             }
+        }
         }
     }
 

@@ -160,7 +160,7 @@
         func promoteOOMDraft(reply: @escaping (NSError?) -> Void)
         func triggerGoCrash(reply: @escaping (NSError?) -> Void)
         func triggerNativeCrash(reply: @escaping (NSError?) -> Void)
-        func installUpdatePackage(fileHandle: FileHandle, reply: @escaping (NSError?) -> Void)
+        func installUpdatePackage(package: FileHandle, reply: @escaping (NSError?) -> Void)
     }
 
     public enum RootHelperXPC {
@@ -202,7 +202,7 @@
             let updatePackageClasses = NSSet(array: [FileHandle.self]) as! Set<AnyHashable>
             interface.setClasses(
                 updatePackageClasses,
-                for: #selector(RootHelperProtocol.installUpdatePackage(fileHandle:reply:)),
+                for: #selector(RootHelperProtocol.installUpdatePackage(package:reply:)),
                 argumentIndex: 0,
                 ofReply: false
             )
@@ -313,9 +313,9 @@
             }
         }
 
-        public func installUpdatePackage(fileHandle: FileHandle) throws {
+        public func installUpdatePackage(package: FileHandle) throws {
             try callVoid("installUpdatePackage", timeout: .seconds(600)) { proxy, reply in
-                (proxy as! RootHelperProtocol).installUpdatePackage(fileHandle: fileHandle, reply: reply)
+                (proxy as! RootHelperProtocol).installUpdatePackage(package: package, reply: reply)
             }
         }
     }

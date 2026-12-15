@@ -367,6 +367,10 @@ enum ScreenStatePolicy {
 final class ScreenStateObserver {
     private let notify: DarwinNotifyAPI
     private let publisher: ScreenStatePublishing
+    /// Called after a display-on transition reached the core, matching upstream's screen-on hook
+    /// used by the extension's profile updater. The observer still owns the order of work: the
+    /// core is told first, then the optional hook.
+    private let onScreenOn: (() -> Void)?
     private let queue: DispatchQueue
     /// Identifies `queue`, so an entry point called from a callback runs inline instead of
     /// deadlocking on itself.
@@ -400,9 +404,11 @@ final class ScreenStateObserver {
 
     init(notify: DarwinNotifyAPI,
          publisher: ScreenStatePublishing,
+         onScreenOn: (() -> Void)? = nil,
          queue: DispatchQueue = DispatchQueue(label: "io.nekohasekai.sfamt.screen-state")) {
         self.notify = notify
         self.publisher = publisher
+        self.onScreenOn = onScreenOn
         self.queue = queue
         queue.setSpecific(key: queueKey, value: 1)
     }
@@ -659,6 +665,7 @@ final class ScreenStateObserver {
         switch (fact, delivery) {
         case (.displayOn, .edge):
             publisher.recordScreenState(on: true)
+            onScreenOn?()
         case (.displayOff, .edge):
             publisher.recordScreenState(on: false)
         case (.locked, .edge):

@@ -14,6 +14,8 @@ SagerNet 官方 [sing-box-for-apple](https://github.com/SagerNet/sing-box-for-ap
 > 历史基线见 [`docs/APPLE-REFACTOR-BASELINES.md`](docs/APPLE-REFACTOR-BASELINES.md)（历史记录，
 > 其中列出的施工分支已不存在）。
 
+[SFI](https://sing-box.sagernet.org/en/docs/clients/apple/) | [SFM](https://sing-box.sagernet.org/en/docs/clients/apple/)
+
 ---
 
 ## Platform UI Ownership — 三个平台，三种所有权

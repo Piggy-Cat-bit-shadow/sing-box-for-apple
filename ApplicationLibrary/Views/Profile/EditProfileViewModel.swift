@@ -1,13 +1,15 @@
 import Foundation
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 @MainActor
+@Perceptible
 public final class EditProfileViewModel: BaseViewModel {
-    @Published public var isChanged = false
-    @Published public var shareLinkPresented = false
-    @Published public var shareLinkText: String?
+    public var isChanged = false
+    public var shareLinkPresented = false
+    public var shareLinkText: String?
 
     public func markAsChanged() {
         isChanged = true
@@ -76,11 +78,7 @@ public final class EditProfileViewModel: BaseViewModel {
         }
         // Saved. Everything below is reported against the step that produced it.
         do {
-            #if os(iOS) || os(tvOS)
-                try UIProfileUpdateTask.configure()
-            #else
-                try await ProfileUpdateTask.configure()
-            #endif
+            try await ProfileUpdateTask.configure()
         } catch {
             alert = AlertState(action: "schedule the profile update", error: error)
         }

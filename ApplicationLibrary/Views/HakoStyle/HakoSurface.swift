@@ -13,6 +13,7 @@
 //  work without a second set of constants.
 //
 
+import Perception
 import SwiftUI
 #if canImport(AppKit)
     import AppKit
@@ -307,6 +308,7 @@ public struct HakoRegularDetailContainer<Content: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         content
             .frame(
                 maxWidth: HakoTheme.Regular.Detail.maximumContentWidth,
@@ -316,5 +318,6 @@ public struct HakoRegularDetailContainer<Content: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, HakoTheme.Regular.Detail.horizontalInset)
             .background(HakoProductPalette.system.canvas)
+        }
     }
 }

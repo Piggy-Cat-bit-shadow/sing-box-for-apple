@@ -38,8 +38,8 @@
 
         @MainActor
         public struct HakoTaildropView: View {
-            @EnvironmentObject private var inbox: TaildropInboxViewModel
-            @EnvironmentObject private var sendManager: TaildropSendManager
+            @EnvironmentModel private var inbox: TaildropInboxViewModel
+            @EnvironmentModel private var sendManager: TaildropSendManager
             @Environment(\.dismiss) private var dismiss
             @State private var alert: AlertState?
             @State private var preparingFile: String?
@@ -102,6 +102,7 @@
             }
 
             public var body: some View {
+                WithPerceptionTracking {
                 FormView {
                     if !sendingSessions.isEmpty {
                         Section("Send") {
@@ -216,6 +217,7 @@
                 .background(SharingServicePicker($sharePresented, $alert, $shareItemURL))
                 #endif
                 .alert(pageAlert)
+                }
             }
 
             private var failedSessions: [TaildropSendManager.SendingSession] {
@@ -361,6 +363,7 @@
             let onCancel: () -> Void
 
             var body: some View {
+                WithPerceptionTracking {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
@@ -389,6 +392,7 @@
                                 .progressViewStyle(.linear)
                         }
                     }
+                }
                 }
             }
 

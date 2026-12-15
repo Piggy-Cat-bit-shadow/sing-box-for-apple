@@ -39,6 +39,7 @@
             public init() {}
 
             public var body: some View {
+                WithPerceptionTracking {
                 FormView {
                     if !isLoading {
                         schemeSection(
@@ -67,6 +68,7 @@
                     .task {
                         await reload()
                     }
+                }
             }
 
             private func fontSection() -> some View {

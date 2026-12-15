@@ -13,6 +13,7 @@
 //  trailing tertiary chevron. Everything else on a page is a stack of these.
 //
 
+import Perception
 import SwiftUI
 
 /// A tinted rounded square holding a white glyph.
@@ -48,6 +49,7 @@ public struct HakoIconWell<Icon: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         icon
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .foregroundStyle(.white)
@@ -58,6 +60,7 @@ public struct HakoIconWell<Icon: View>: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .accessibilityHidden(true)
+        }
     }
 }
 
@@ -136,6 +139,7 @@ public struct HakoDestinationRow: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Group {
             if dynamicTypeSize >= .accessibility1 {
                 // At accessibility sizes the title and subtitle cannot share a line
@@ -168,6 +172,7 @@ public struct HakoDestinationRow: View {
         .frame(minHeight: compactRows ? nil : rowFloor)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        }
     }
 
     private var leadingIcon: some View {
@@ -242,6 +247,7 @@ public struct HakoEntryRow: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Button(action: action) {
             HStack(spacing: HakoTheme.Spacing.compact) {
                 Text(title)
@@ -264,6 +270,7 @@ public struct HakoEntryRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        }
     }
 }
 
@@ -285,6 +292,7 @@ public struct HakoValueRow<Trailing: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HStack(spacing: HakoTheme.Spacing.compact) {
             VStack(alignment: .leading, spacing: HakoTheme.Spacing.tight) {
                 Text(title)
@@ -298,6 +306,7 @@ public struct HakoValueRow<Trailing: View>: View {
             trailing
         }
         .frame(minHeight: HakoTheme.Control.minimumHitTarget * 0.8)
+        }
     }
 }
 
@@ -419,6 +428,7 @@ public struct HakoToolRow: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         #if os(macOS)
             Label {
                 Text(title)
@@ -433,6 +443,7 @@ public struct HakoToolRow: View {
                 tint: tint.color
             )
         #endif
+        }
     }
 }
 
@@ -478,6 +489,7 @@ public struct HakoNavigationRow: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoRowBody(
             title: title,
             subtitle: subtitle,
@@ -499,6 +511,7 @@ public struct HakoNavigationRow: View {
             }
         }
         .accessibilityHint(linksOut ? Text("Opens outside the app") : Text(""))
+        }
     }
 }
 
@@ -552,6 +565,7 @@ struct HakoRowBody<Trailing: View>: View {
     }
 
     var body: some View {
+        WithPerceptionTracking {
         HStack(
             alignment: dynamicTypeSize >= .accessibility1 ? .top : .center,
             spacing: HakoTheme.Spacing.row
@@ -603,6 +617,7 @@ struct HakoRowBody<Trailing: View>: View {
             : HakoTheme.Control.toggleRowMinHeight)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        }
     }
 
     private var copy: some View {
@@ -684,6 +699,7 @@ public struct HakoToggleRow: View {
     /// blank space on the right". `HakoRowBody` draws the name and the trailing control, which is
     /// also what the reference's settings rows do.
     public var body: some View {
+        WithPerceptionTracking {
         Group {
             if systemImage != nil, tint != nil {
                 // With an icon it is the client's own row, which is what the home's proxy card
@@ -711,6 +727,7 @@ public struct HakoToggleRow: View {
         }
         .accessibilityIdentifier(identifier ?? "")
         .opacity(isEnabled ? 1 : HakoTheme.Opacity.disabled)
+        }
     }
 
     /// The trailing control of our own row, where the row draws the name.
@@ -783,6 +800,7 @@ public struct HakoDestructiveRow: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Button(action: action) {
             HakoRowBody(
                 title: title,
@@ -800,6 +818,7 @@ public struct HakoDestructiveRow: View {
         .hakoStandardRowMetric()
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1 : HakoTheme.Opacity.disabled)
+        }
     }
 }
 
@@ -836,6 +855,7 @@ public struct HakoSelectionRow: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Button(action: action) {
             HakoRowBody(
                 title: title,
@@ -850,6 +870,7 @@ public struct HakoSelectionRow: View {
         .buttonStyle(HakoPushRowButtonStyle())
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityIdentifier(identifier ?? "")
+        }
     }
 }
 
@@ -874,6 +895,8 @@ public struct HakoMetricRow: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoCardLine(title, value: value, systemImage: systemImage, tint: tint)
+        }
     }
 }

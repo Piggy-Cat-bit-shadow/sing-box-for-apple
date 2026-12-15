@@ -13,7 +13,6 @@ public struct HTTPProxyCard: View {
     /// Only the wrapper differs between the two. The row, the toggle, the bindings and the
     /// toggle action below are one implementation, evaluated the same way in both cases. The
     /// builder is populated by the page that owns the surface, so no HAKO type is named here.
-    @EnvironmentObject private var profile: ExtensionProfile
     @Binding private var systemProxyAvailable: Bool
     @Binding private var systemProxyEnabled: Bool
     private let surfaceBuilder: DashboardCardSurfaceBuilder?

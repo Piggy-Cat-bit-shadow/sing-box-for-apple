@@ -25,6 +25,7 @@
 //  owns; re-run it rather than editing here, or the next run will disagree with this file.
 //
 
+import Perception
 import Library
 import SwiftUI
 
@@ -36,11 +37,12 @@ import SwiftUI
 
 
 public struct HakoLogView: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
 
     public init() {}
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoLogViewContent(commandClient: environments.commandClient, initialSearchText: environments.logSearchText)
             // Logs is pushed inside the Tools tab, so it wears the detail chrome: a
             // circular back control, an inline centred title, and no root tab bar. It
@@ -48,11 +50,12 @@ public struct HakoLogView: View {
             // platform's chevron while every page that adopted the design system had a
             // disc.
             .hakoNavigationChrome(title: String(localized: "Logs"))
+        }
     }
 }
 
 private struct HakoLogViewContent: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
     /// The shell's own page selection.
     ///
     /// Appearing is not proof that this page is the one on screen: the tab shell keeps a tab's
@@ -69,6 +72,7 @@ private struct HakoLogViewContent: View {
     }
 
     var body: some View {
+        WithPerceptionTracking {
 
 
             contentWithToolbar
@@ -96,6 +100,7 @@ private struct HakoLogViewContent: View {
                 }
 
 
+        }
     }
 
 
@@ -339,6 +344,7 @@ private struct HakoLogViewContent: View {
             var remoteServers: [RemoteServer] = []
 
             var body: some View {
+                WithPerceptionTracking {
                 Menu {
                     if #unavailable(iOS 16.0) {
                         // iOS 15 renders a bare Picker inline; wrap it to match the iOS 16+ submenu
@@ -384,6 +390,7 @@ private struct HakoLogViewContent: View {
                 } label: {
                     Label("Others", systemImage: "line.3.horizontal.circle")
                 }
+                }
             }
 
             private var logLevelPicker: some View {
@@ -404,15 +411,17 @@ private struct HakoLogViewContent: View {
 
 
 private struct HakoLogContentInnerView: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
     @ObservedObject var dataModel: LogDataModel
     @ObservedObject var viewModel: LogViewModel
     @Environment(\.colorScheme) private var colorScheme
     private let logFont = Font.system(.caption2, design: .monospaced)
 
     var body: some View {
+        WithPerceptionTracking {
         content
             .background(HakoProductPalette.system.canvas)
+        }
     }
 
     @ViewBuilder
@@ -555,6 +564,7 @@ private struct HakoLogContentInnerView: View {
         @State private var showShareSheet = false
 
         var body: some View {
+            WithPerceptionTracking {
             Color.clear
                 .fileExporter(
                     isPresented: $dataModel.showFileExporter,
@@ -595,6 +605,7 @@ private struct HakoLogContentInnerView: View {
                         dataModel.logFileURL = nil
                     }
                 }
+            }
         }
     }
 
@@ -668,4 +679,3 @@ private struct HakoLogContentInnerView: View {
             }
         }
         #endif
-

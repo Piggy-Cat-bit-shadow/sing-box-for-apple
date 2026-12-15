@@ -1,13 +1,14 @@
 import Foundation
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 @MainActor
 public struct NewProfileView: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var viewModel: NewProfileViewModel
+    @StateModel private var viewModel: NewProfileViewModel
     private var onSuccess: ((Profile) async -> Void)?
 
     public struct ImportRequest: Codable, Hashable, Identifiable {
@@ -38,16 +39,18 @@ public struct NewProfileView: View {
         localImportRequest: LocalImportRequest? = nil,
         onSuccess: ((Profile) async -> Void)? = nil
     ) {
-        _viewModel = StateObject(wrappedValue: NewProfileViewModel(importRequest: importRequest, localImportRequest: localImportRequest))
+        _viewModel = StateModel(wrappedValue: NewProfileViewModel(importRequest: importRequest, localImportRequest: localImportRequest))
         self.onSuccess = onSuccess
     }
 
     public var body: some View {
-        #if os(macOS)
-            macOSBody
-        #else
-            iOSBody
-        #endif
+        WithPerceptionTracking {
+            #if os(macOS)
+                macOSBody
+            #else
+                iOSBody
+            #endif
+        }
     }
 
     private static var profileTypeOptions: [FormPickerOption<ProfileType>] {
@@ -75,7 +78,7 @@ public struct NewProfileView: View {
     }
 
     private var formContent: some View {
-        FormView {
+        return FormView {
             Section {
                 FormItem(String(localized: "Name")) {
                     TextField("Name", text: $viewModel.profileName, prompt: Text("Required"))
@@ -119,13 +122,7 @@ public struct NewProfileView: View {
                         #endif
                     }
                     Toggle("Auto Update", isOn: $viewModel.autoUpdate)
-                    FormItem(String(localized: "Auto Update Interval")) {
-                        TextField("Auto Update Interval", text: $viewModel.autoUpdateInterval.stringBinding(defaultValue: 60), prompt: Text("In Minutes"))
-                            .multilineTextAlignment(.trailing)
-                        #if !os(macOS)
-                            .keyboardType(.numberPad)
-                        #endif
-                    }
+                    ProfileUpdateIntervalField(interval: $viewModel.autoUpdateInterval)
                 }
             } footer: {
                 if viewModel.profileType == .icloud {
@@ -158,7 +155,7 @@ public struct NewProfileView: View {
 
     #if os(macOS)
         private var macOSBody: some View {
-            VStack(alignment: .leading, spacing: 0) {
+            return VStack(alignment: .leading, spacing: 0) {
                 Text(viewModel.isImport ? "Import Profile" : "New Profile")
                     .font(.headline)
                     .padding(.horizontal, 20)
@@ -210,7 +207,7 @@ public struct NewProfileView: View {
         }
     #else
         private var iOSBody: some View {
-            formContent
+            return formContent
                 .navigationTitle("New Profile")
                 .disabled(viewModel.isSaving)
                 .alert($viewModel.alert)

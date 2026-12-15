@@ -25,6 +25,7 @@
 //  owns; re-run it rather than editing here, or the next run will disagree with this file.
 //
 
+import Perception
 import Library
 import SwiftUI
 
@@ -134,10 +135,12 @@ public struct HakoSettingView: View {
     public init() {}
 
     public var body: some View {
+        WithPerceptionTracking {
 
 
             compactBody
 
+        }
     }
 
     // MARK: - The compact root

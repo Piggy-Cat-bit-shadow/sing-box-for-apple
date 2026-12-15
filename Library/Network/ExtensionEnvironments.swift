@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Perception
 import SwiftUI
 import os
 #if canImport(UIKit)
@@ -184,8 +185,9 @@ public struct ImportRemoteProfileRequest: Hashable, Identifiable {
 }
 
 @MainActor
-public class ExtensionEnvironments: ObservableObject {
-    @Published public var commandClient = CommandClient([.log, .status, .groups, .clashMode])
+@Perceptible
+public class ExtensionEnvironments {
+    public let commandClient = CommandClient([.log, .status, .groups, .clashMode])
     public let crashReportManager = CrashReportManager()
     public let oomReportManager = OOMReportManager()
     public let powerReportManager = PowerReportManager()
@@ -193,14 +195,14 @@ public class ExtensionEnvironments: ObservableObject {
         crashReportManager.unreadCount + oomReportManager.unreadCount + powerReportManager.unreadCount
     }
 
-    @Published public var taildropUnreadCount = 0
-    @Published public var pendingTaildropEndpointTag: String?
+    public var taildropUnreadCount = 0
+    public var pendingTaildropEndpointTag: String?
     public var toolsBadgeCount: Int {
         totalUnreadReportCount + taildropUnreadCount
     }
 
-    @Published public var extensionProfileLoading = true
-    @Published public var extensionProfile: ExtensionProfile?
+    public var extensionProfileLoading = true
+    public var extensionProfile: ExtensionProfile?
     /// Why the configuration could not be read, when it could not be.
     ///
     /// The phone page has drawn this line since the port - it returns this value and renders it
@@ -216,58 +218,37 @@ public class ExtensionEnvironments: ObservableObject {
     ///
     /// Named here without the page's own type name on purpose: this file is shared, the page is
     /// not, and a shared file that names a phone-shell symbol fails `no-reverse-dependency`.
-    @Published public var profileLoadFailure: String?
-    @Published public var emptyProfiles = false
-    @Published public var pendingImportRemoteProfile: ImportRemoteProfileRequest?
-    @Published public var remoteServer: RemoteServer?
+    public var profileLoadFailure: String?
+    public var emptyProfiles = false
+    public var pendingImportRemoteProfile: ImportRemoteProfileRequest?
+    public var remoteServer: RemoteServer?
     /// Set when a remote control session fails: the session is already torn down
     /// (back to local device), and the UI should surface this alert once.
-    @Published public var remoteControlAlert: AlertState?
-    private var remoteSessionHadConnected = false
+    public var remoteControlAlert: AlertState?
+    @PerceptionIgnored private var remoteSessionHadConnected = false
 
-    public var logSearchText = ""
-    public var connectionSearchText = ""
+    @PerceptionIgnored public var logSearchText = ""
+    @PerceptionIgnored public var connectionSearchText = ""
 
-    public let profileUpdate = ObjectWillChangePublisher()
-    public let selectedProfileUpdate = ObjectWillChangePublisher()
-    public let openSettings = ObjectWillChangePublisher()
-    private var cancellables = Set<AnyCancellable>()
+    public let profileUpdate = PassthroughSubject<Void, Never>()
+    public let selectedProfileUpdate = PassthroughSubject<Void, Never>()
+    public let openSettings = PassthroughSubject<Void, Never>()
+    @PerceptionIgnored private var commandClientEvents: AnyCancellable?
     /// Whether a report refresh is running, and whether another one was asked for meanwhile.
     private var reportRefreshGate = ReportRefreshGate()
 
     public init() {
-        crashReportManager.objectWillChange
-            .sink { [weak self] _ in
-                self?.objectWillChange.send()
-            }
-            .store(in: &cancellables)
-        oomReportManager.objectWillChange
-            .sink { [weak self] _ in
-                self?.objectWillChange.send()
-            }
-            .store(in: &cancellables)
-        powerReportManager.objectWillChange
-            .sink { [weak self] _ in
-                self?.objectWillChange.send()
-            }
-            .store(in: &cancellables)
-        commandClient.$isConnected
-            .sink { [weak self] isConnected in
-                guard isConnected else { return }
-                Task { @MainActor [weak self] in
-                    guard let self, remoteServer != nil else { return }
+        commandClientEvents = commandClient.events.sink { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .connected:
+                if remoteServer != nil {
                     remoteSessionHadConnected = true
                 }
+            case let .error(message):
+                handleRemoteControlError(message)
             }
-            .store(in: &cancellables)
-        commandClient.$lastError
-            .sink { [weak self] message in
-                guard let message else { return }
-                Task { @MainActor [weak self] in
-                    self?.handleRemoteControlError(message)
-                }
-            }
-            .store(in: &cancellables)
+        }
         if Variant.screenshotMode {
             extensionProfileLoading = false
             // The fixture's tunnel profile, unless the case is about there being none.
@@ -320,7 +301,7 @@ public class ExtensionEnvironments: ObservableObject {
         }
     }
 
-    private var remoteControlRestored = false
+    @PerceptionIgnored private var remoteControlRestored = false
     private func restoreRemoteControl() async {
         // Remote control is not available on tvOS.
         #if !os(tvOS)
@@ -408,7 +389,6 @@ public class ExtensionEnvironments: ObservableObject {
         remoteServer = server
         remoteSessionHadConnected = false
         commandClient.disconnect()
-        commandClient.lastError = nil
         commandClient.connect()
         Task {
             await SharedPreferences.activeRemoteServerID.set(server.mustID)
@@ -423,7 +403,6 @@ public class ExtensionEnvironments: ObservableObject {
         remoteServer = nil
         remoteSessionHadConnected = false
         commandClient.disconnect()
-        commandClient.lastError = nil
         connect()
         Task {
             await SharedPreferences.activeRemoteServerID.set(0)
@@ -431,7 +410,7 @@ public class ExtensionEnvironments: ObservableObject {
     }
 
     private func handleRemoteControlError(_ message: String) {
-        guard let server = remoteServer, commandClient.lastError == message else {
+        guard let server = remoteServer else {
             return
         }
         let description = remoteSessionHadConnected

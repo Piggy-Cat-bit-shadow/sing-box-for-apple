@@ -1,21 +1,22 @@
-import Combine
 import Foundation
 import GRDB
 import Network
+import Perception
 
-public class Profile: GRDB.Record, Identifiable, ObservableObject {
+@Perceptible
+public class Profile: GRDB.Record, Identifiable {
     public var id: Int64?
     public var mustID: Int64 {
         id!
     }
 
-    @Published public var name: String
+    public var name: String
     public var order: UInt32
     public var type: ProfileType
     public var path: String
-    @Published public var remoteURL: String?
-    @Published public var autoUpdate: Bool
-    @Published public var autoUpdateInterval: Int32
+    public var remoteURL: String?
+    public var autoUpdate: Bool
+    public var autoUpdateInterval: Int32
     public var lastUpdated: Date?
 
     /// The airport panel's reported traffic, or `nil` when this profile has none.
@@ -29,7 +30,7 @@ public class Profile: GRDB.Record, Identifiable, ObservableObject {
     /// against the row the record was fetched from, so a new value here is picked up and written as
     /// long as the profile was read from the database rather than hand-built. Keep `encode(to:)`
     /// below in agreement with the `add_subscription_info` migration in `Database.swift`.
-    @Published public var subscriptionInfo: SubscriptionInfo?
+    public var subscriptionInfo: SubscriptionInfo?
 
     /// When `subscriptionInfo` was last genuinely captured from a remote response, or `nil` when
     /// that is unknown.
@@ -45,7 +46,7 @@ public class Profile: GRDB.Record, Identifiable, ObservableObject {
     /// time is known, which is the ordinary state for a subscription stored before this field
     /// existed, and for one whose panel has never reported a parsable quota. The UI shows the
     /// quota without an age claim in that case rather than inventing one.
-    @Published public var subscriptionInfoUpdatedAt: Date?
+    public var subscriptionInfoUpdatedAt: Date?
 
     public init(id: Int64? = nil, name: String, order: UInt32 = 0, type: ProfileType, path: String, remoteURL: String? = nil, autoUpdate: Bool = false, autoUpdateInterval: Int32 = 0, lastUpdated: Date? = nil, subscriptionInfo: SubscriptionInfo? = nil, subscriptionInfoUpdatedAt: Date? = nil) {
         self.id = id

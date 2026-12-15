@@ -56,6 +56,7 @@
 //  reloads keeps one source of truth for both pages instead of two objects polling the same things.
 //
 
+import Perception
 import Foundation
 import Libbox
 import Library
@@ -93,8 +94,8 @@ public extension EnvironmentValues {
 
 @MainActor
 public struct HakoHomeView: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
-    @EnvironmentObject private var profile: ExtensionProfile
+    @EnvironmentModel private var environments: ExtensionEnvironments
+    @EnvironmentModel private var profile: ExtensionProfile
     @Environment(\.hakoHomeActions) private var actions
     @Environment(\.selection) private var selection
     /// The modes the core reported, mirrored out of the command client.
@@ -140,7 +141,7 @@ public struct HakoHomeView: View {
     ///
     /// Held as `@StateObject` rather than `@State` because `OverviewViewModel` is an `ObservableObject`: a
     /// `@State` copy would be rebuilt on every body evaluation, which is the same defect one level down.
-    @StateObject private var coordinator = OverviewViewModel()
+    @StateModel private var coordinator = OverviewViewModel()
     /// The system-proxy switch, held locally because the core snapshot is read-only.
     @State private var systemProxyEnabledLocal: Bool
 
@@ -163,7 +164,7 @@ public struct HakoHomeView: View {
     @State private var profileSwitchQueue = HakoProfileSwitchQueue<Int64>()
     @Binding private var systemProxyAvailable: Bool
     @Binding private var systemProxyEnabled: Bool
-    @ObservedObject private var cardConfiguration: DashboardCardConfiguration
+    @Bindable private var cardConfiguration: DashboardCardConfiguration
 
     public init(
         profileList: Binding<[ProfilePreview]>,
@@ -183,10 +184,11 @@ public struct HakoHomeView: View {
         _systemProxyAvailable = systemProxyAvailable
         _systemProxyEnabled = systemProxyEnabled
         _systemProxyEnabledLocal = State(initialValue: systemProxyEnabled.wrappedValue)
-        _cardConfiguration = ObservedObject(wrappedValue: cardConfiguration)
+        _cardConfiguration = Bindable(wrappedValue: cardConfiguration)
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoRootScaffold {
             // The page's first screen, and the reference's own shape for it: a header row on the
             // canvas carrying the configuration's name and the one action that starts or stops it,
@@ -225,15 +227,19 @@ public struct HakoHomeView: View {
         // page - one `body` for the session header, the profile row, the mode row, the shortcuts
         // and the four cards - to redraw a subtitle whose text had not changed. The row is still
         // driven by the stream alone; this only drops the writes that cannot change what is drawn.
-        .onReceive(environments.commandClient.$groups) { groups in
-            let next = groups?.count ?? 0
-            guard liveGroupCount != next else { return }
-            liveGroupCount = next
+        .task {
+            for await groups in Perceptions({ environments.commandClient.groups }) {
+                let next = groups?.count ?? 0
+                guard liveGroupCount != next else { continue }
+                liveGroupCount = next
+            }
         }
-        .onReceive(environments.commandClient.statusPublisher) { status in
-            let next = Int(status?.connectionsIn ?? 0)
-            guard liveConnectionCount != next else { return }
-            liveConnectionCount = next
+        .task {
+            for await status in Perceptions({ environments.commandClient.status }) {
+                let next = Int(status?.connectionsIn ?? 0)
+                guard liveConnectionCount != next else { continue }
+                liveConnectionCount = next
+            }
         }
         // The core's own mode, mirrored out of the client rather than read through it.
         //
@@ -245,14 +251,18 @@ public struct HakoHomeView: View {
         // observation; the mirrored state is what `body` reads, so a report also repaints the row
         // that shows it. `$clashModeList` carries the same defect one level up: without it, a
         // configuration switch could leave the previous configuration's modes on screen.
-        .onReceive(environments.commandClient.$clashMode) { newValue in
-            guard !newValue.isEmpty else { return }
-            confirmedMode = newValue
-            localMode = newValue
+        .task {
+            for await newValue in Perceptions({ environments.commandClient.clashMode }) {
+                guard !newValue.isEmpty else { continue }
+                confirmedMode = newValue
+                localMode = newValue
+            }
         }
-        .onReceive(environments.commandClient.$clashModeList) { newValue in
-            guard modeList != newValue else { return }
-            modeList = newValue
+        .task {
+            for await newValue in Perceptions({ environments.commandClient.clashModeList }) {
+                guard modeList != newValue else { continue }
+                modeList = newValue
+            }
         }
         // The count is this page's own copy of a live figure, and the row that shows it is gated on
         // the tunnel being connected. Clearing it the moment the tunnel stops is what keeps a
@@ -303,10 +313,11 @@ public struct HakoHomeView: View {
                         profileList: $profileList,
                         selectedProfileID: profileSelection
                     )
-                    .environmentObject(environments)
+                    .environmentModel(environments)
                     .hakoModalClose()
                 }
             )
+        }
         }
     }
 
@@ -590,13 +601,13 @@ public struct HakoHomeView: View {
 
     private var uploadCard: some View {
         UploadTrafficCard()
-            .environmentObject(environments.commandClient)
+            .environmentModel(environments.commandClient)
             .frame(maxWidth: .infinity, alignment: .top)
     }
 
     private var downloadCard: some View {
         DownloadTrafficCard()
-            .environmentObject(environments.commandClient)
+            .environmentModel(environments.commandClient)
             .frame(maxWidth: .infinity, alignment: .top)
     }
 
@@ -624,14 +635,14 @@ public struct HakoHomeView: View {
 
     private var statusCard: some View {
         StatusCard()
-            .environmentObject(environments.commandClient)
+            .environmentModel(environments.commandClient)
             .dashboardCardSurface(Self.phonePairSurface)
             .frame(maxWidth: .infinity, alignment: .top)
     }
 
     private var connectionsCard: some View {
         ConnectionsCard()
-            .environmentObject(environments.commandClient)
+            .environmentModel(environments.commandClient)
             .dashboardCardSurface(Self.phonePairSurface)
             .frame(maxWidth: .infinity, alignment: .top)
     }

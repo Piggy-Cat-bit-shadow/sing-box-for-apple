@@ -24,6 +24,7 @@
 //  rather than editing here, or the next port will disagree with this file.
 //
 
+import Perception
 import Library
 import SwiftUI
 
@@ -52,24 +53,26 @@ import SwiftUI
 /// no button. What this client can do is what is offered: test everything, test one
 /// group, test one member, select a member, and open or close every group.
 public struct HakoGroupListView: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
-    @StateObject private var viewModel = GroupListViewModel()
+    @EnvironmentModel private var environments: ExtensionEnvironments
+    @StateModel private var viewModel = GroupListViewModel()
     @State private var searchText = ""
 
     public init() {}
 
     public var body: some View {
+        WithPerceptionTracking {
         page
-            .environmentObject(viewModel)
+            .environmentModel(viewModel)
             .alert($viewModel.alert)
             .onAppear {
                 viewModel.connect()
             }
-            .onReceive(environments.commandClient.$groups) { groups in
-                Task { @MainActor in
+            .task {
+                for await groups in Perceptions({ environments.commandClient.groups }) {
                     viewModel.setGroups(groups)
                 }
             }
+        }
     }
 
     @ViewBuilder

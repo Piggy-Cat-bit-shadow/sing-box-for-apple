@@ -53,11 +53,13 @@
             }
 
             public var body: some View {
+                WithPerceptionTracking {
                 VStack(spacing: 2) {
                     if let error = configurationError {
                         errorBanner(error)
                     }
                     symbolBar
+                }
                 }
             }
 

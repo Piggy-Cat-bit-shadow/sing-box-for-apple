@@ -91,9 +91,10 @@
 
     extension ScreenStateObserver {
         /// The observer as `ExtensionProvider` uses it.
-        convenience init(commandServer: LibboxCommandServer) {
+        convenience init(commandServer: LibboxCommandServer, onScreenOn: (() -> Void)? = nil) {
             self.init(notify: SystemNotifyAPI(),
-                      publisher: CommandServerScreenStatePublisher(commandServer))
+                      publisher: CommandServerScreenStatePublisher(commandServer),
+                      onScreenOn: onScreenOn)
         }
     }
 #endif

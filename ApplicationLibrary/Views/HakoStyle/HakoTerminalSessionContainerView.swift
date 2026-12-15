@@ -23,7 +23,7 @@
     #if canImport(GhosttyTerminal) && os(iOS)
     @MainActor
     struct HakoTerminalSessionContainerView: View {
-        @StateObject private var sessionManager = TerminalSessionManager()
+        @StateModel private var sessionManager = TerminalSessionManager()
         private let initialSession: TailscaleSSHPresentedSession
         @Environment(\.dismiss) private var dismiss
         @Environment(\.openURL) private var openURL
@@ -33,6 +33,7 @@
         }
 
         var body: some View {
+            WithPerceptionTracking {
             ZStack {
                 ForEach(sessionManager.sessions) { managed in
                     let isActive = managed.id == sessionManager.activeSessionID
@@ -91,6 +92,7 @@
             .onDisappear {
                 sessionManager.disconnectAll()
             }
+            }
         }
 
         private func setupCallbacks(for managed: TerminalSessionManager.ManagedSession) {
@@ -115,4 +117,3 @@
         }
     }
     #endif
-

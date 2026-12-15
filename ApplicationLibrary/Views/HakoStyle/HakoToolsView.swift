@@ -25,19 +25,20 @@
 //  owns; re-run it rather than editing here, or the next run will disagree with this file.
 //
 
+import Perception
 import Library
 import NetworkExtension
 import SwiftUI
 
 @MainActor
 public struct HakoToolsView: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
-    @EnvironmentObject private var peerStore: TailscaleSSHPeerStore
+    @EnvironmentModel private var environments: ExtensionEnvironments
+    @EnvironmentModel private var peerStore: TailscaleSSHPeerStore
     @Environment(\.selection) private var selection
-    @EnvironmentObject private var tailscaleViewModel: TailscaleStatusViewModel
-    @StateObject private var usbipViewModel = USBIPStatusViewModel()
-    @StateObject private var openConnectViewModel = OpenConnectStatusViewModel()
-    @StateObject private var openVPNViewModel = OpenVPNStatusViewModel()
+    @EnvironmentModel private var tailscaleViewModel: TailscaleStatusViewModel
+    @StateModel private var usbipViewModel = USBIPStatusViewModel()
+    @StateModel private var openConnectViewModel = OpenConnectStatusViewModel()
+    @StateModel private var openVPNViewModel = OpenVPNStatusViewModel()
 
 
         @State private var showCrashReportList = false
@@ -49,7 +50,7 @@ public struct HakoToolsView: View {
         // Every one of these reads a symbol declared under that same condition, so without it the tvOS
         // slice of `ApplicationLibrary` is asked to resolve types it does not have.
         #if !os(tvOS)
-            @EnvironmentObject private var sendManager: TaildropSendManager
+            @EnvironmentModel private var sendManager: TaildropSendManager
             @State private var sshPromptPeer: TailscalePeerData?
             @State private var sshPromptEndpointTag: String = ""
             @State private var sshPresentedSession: TailscaleSSHPresentedSession?
@@ -61,6 +62,7 @@ public struct HakoToolsView: View {
     public init() {}
 
     public var body: some View {
+        WithPerceptionTracking {
         Group {
 
                 HakoRootScaffold {
@@ -138,6 +140,7 @@ public struct HakoToolsView: View {
         #endif
 
 
+        }
     }
 
     // MARK: - Information architecture

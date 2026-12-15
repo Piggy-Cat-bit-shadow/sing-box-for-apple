@@ -1,11 +1,13 @@
 import Foundation
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 @MainActor
+@Perceptible
 public final class OverviewViewModel: BaseViewModel {
-    @Published public var reasserting = false
+    public var reasserting = false
 
     /// Applies the selection, then tells the running tunnel about it.
     ///

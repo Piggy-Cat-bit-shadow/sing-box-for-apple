@@ -273,7 +273,7 @@ extension RootHelperService: RootHelperProtocol {
         LibboxTriggerGoPanic()
     }
 
-    func installUpdatePackage(fileHandle: FileHandle, reply: @escaping (NSError?) -> Void) {
+    func installUpdatePackage(package: FileHandle, reply: @escaping (NSError?) -> Void) {
         updateLock.lock()
         if updateInProgress {
             updateLock.unlock()
@@ -293,7 +293,7 @@ extension RootHelperService: RootHelperProtocol {
                 }
             }
             do {
-                try UpdateInstaller.install(fileHandle: fileHandle)
+                try UpdateInstaller.install(package: package)
                 reply(nil)
             } catch {
                 logger.error("installUpdatePackage: \(error.localizedDescription, privacy: .public)")

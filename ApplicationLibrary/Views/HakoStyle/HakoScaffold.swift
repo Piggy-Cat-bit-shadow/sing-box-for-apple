@@ -35,6 +35,7 @@
 //  the Mac idiom for the same thing.
 //
 
+import Perception
 import SwiftUI
 
 // MARK: - Navigation controls
@@ -69,6 +70,7 @@ public struct HakoBackButton: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Button {
             if let action {
                 action()
@@ -82,6 +84,7 @@ public struct HakoBackButton: View {
         }
         .accessibilityIdentifier("hako.nav.back")
         .accessibilityLabel(Text("Back"))
+        }
     }
 }
 
@@ -97,6 +100,7 @@ public struct HakoCloseButton: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Button {
             if let action {
                 action()
@@ -110,6 +114,7 @@ public struct HakoCloseButton: View {
         }
         .accessibilityIdentifier("hako.nav.close")
         .accessibilityLabel(Text("Close"))
+        }
     }
 }
 
@@ -169,6 +174,7 @@ public struct HakoActionItem: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Button(action: action) {
             if isBusy {
                 ProgressView()
@@ -181,6 +187,7 @@ public struct HakoActionItem: View {
         }
         .disabled(!isEnabled || isBusy)
         .accessibilityLabel(Text(label))
+        }
     }
 }
 
@@ -194,6 +201,7 @@ public struct HakoActionGroup<Content: View>: View {
 
     @ViewBuilder
     public var body: some View {
+        WithPerceptionTracking {
         // `ControlGroup` and its navigation style are iOS 16 and later. Before that the
         // actions are simply adjacent, which is what the platform did anyway.
         if #available(iOS 16.0, macOS 13.0, tvOS 16.0, *) {
@@ -203,6 +211,7 @@ public struct HakoActionGroup<Content: View>: View {
             .controlGroupStyle(.navigation)
         } else {
             content
+        }
         }
     }
 }
@@ -222,6 +231,7 @@ public struct HakoBottomSearchBar: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HStack(spacing: HakoTheme.Spacing.compact) {
             Image(systemName: "magnifyingglass")
                 .font(.subheadline)
@@ -264,6 +274,7 @@ public struct HakoBottomSearchBar: View {
         .padding(.horizontal, HakoTheme.Layout.bottomSearchInset)
         .padding(.vertical, HakoTheme.Layout.bottomSearchInset)
         .background(.bar)
+        }
     }
 }
 
@@ -272,7 +283,9 @@ public struct HakoActionDivider: View {
     public init() {}
 
     public var body: some View {
+        WithPerceptionTracking {
         Divider()
+        }
     }
 }
 
@@ -295,6 +308,7 @@ public struct HakoFootnote: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Text(text)
             .font(HakoTheme.FontRole.footnote)
             .foregroundStyle(.secondary)
@@ -303,6 +317,7 @@ public struct HakoFootnote: View {
             .padding(.horizontal, isInset && !HakoPlatformLayout.pageUsesSystemSettingsIdiom
                 ? HakoTheme.Layout.cardHorizontalInset
                 : 0)
+        }
     }
 }
 
@@ -532,6 +547,7 @@ struct HakoScaffoldBody<Content: View>: View {
     let content: Content
 
     var body: some View {
+        WithPerceptionTracking {
         Form {
             content
         }
@@ -547,6 +563,7 @@ struct HakoScaffoldBody<Content: View>: View {
         // A `Form` is a `List`, so the container draws the disclosure indicator: the rows
         // must not draw a second one.
         .hakoContainerDrawsDisclosure(true)
+        }
     }
 }
 
@@ -583,6 +600,7 @@ public struct HakoToolbarAction: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Button(action: action) {
             if isBusy {
                 ProgressView()
@@ -594,6 +612,7 @@ public struct HakoToolbarAction: View {
         }
         .disabled(!isEnabled || isBusy)
         .accessibilityLabel(Text(label))
+        }
     }
 }
 
@@ -619,6 +638,7 @@ public struct HakoRootScaffold<Content: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         ScrollView {
             VStack(alignment: .leading, spacing: HakoTheme.Layout.sectionSpacing) {
                 content
@@ -634,6 +654,7 @@ public struct HakoRootScaffold<Content: View>: View {
         .background(palette.canvas.ignoresSafeArea())
         .hakoScrollDismissesKeyboard()
         .hakoContainerDrawsDisclosure(false)
+        }
     }
 }
 
@@ -667,11 +688,13 @@ public struct HakoSettingsScaffold<Content: View, Actions: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoScaffoldBody(palette: palette, content: content)
             .environment(\.hakoCompactRows, true)
             .hakoNavigationChrome(title: title, leading: leading) {
                 actions
             }
+        }
     }
 }
 
@@ -752,6 +775,7 @@ public struct HakoWorkspaceScaffold<Tabs: View, Content: View, Actions: View>: V
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         scrollingBody
             .hakoWorkspaceSearch(search)
             .background(palette.canvas.ignoresSafeArea())
@@ -760,6 +784,7 @@ public struct HakoWorkspaceScaffold<Tabs: View, Content: View, Actions: View>: V
             .hakoNavigationChrome(title: title, leading: leading) {
                 actions
             }
+        }
     }
 
     private var scrollingBody: some View {
@@ -975,10 +1000,12 @@ public struct HakoModalScaffold<Content: View, Actions: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoScaffoldBody(palette: palette, content: content)
             .hakoNavigationChrome(title: title, leading: .close) {
                 actions
             }
+        }
     }
 }
 
@@ -1023,10 +1050,12 @@ public struct HakoReportScaffold<Content: View, Actions: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoScaffoldBody(palette: palette, content: content)
             .hakoNavigationChrome(title: title, leading: leading) {
                 actions
             }
+        }
     }
 }
 
@@ -1062,6 +1091,8 @@ public struct HakoLoadingState: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoEmptyState(symbol: "ellipsis", title: message, isBusy: true)
+        }
     }
 }

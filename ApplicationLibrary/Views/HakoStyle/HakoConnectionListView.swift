@@ -24,6 +24,7 @@
 //  rather than editing here, or the next port will disagree with this file.
 //
 
+import Perception
 import Libbox
 import Library
 import SwiftUI
@@ -33,12 +34,13 @@ import SwiftUI
 
 @MainActor
 public struct HakoConnectionListView: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
-    @StateObject private var viewModel = ConnectionListViewModel()
+    @EnvironmentModel private var environments: ExtensionEnvironments
+    @StateModel private var viewModel = ConnectionListViewModel()
 
     public init() {}
 
     public var body: some View {
+        WithPerceptionTracking {
         #if os(tvOS)
             HakoConnectionListContentView(dataModel: viewModel.dataModel)
                 .alert($viewModel.alert)
@@ -93,6 +95,7 @@ public struct HakoConnectionListView: View {
                 viewModel.disconnect()
             }
         #endif
+        }
     }
 
     /// A sheet on the touch client, a sidebar selection on the desktop. Neither is a
@@ -216,9 +219,10 @@ public struct HakoConnectionListView: View {
 
 #if os(tvOS)
     private struct HakoConnectionListContentView: View {
-    @ObservedObject var dataModel: ConnectionDataModel
+    @Bindable var dataModel: ConnectionDataModel
 
     var body: some View {
+        WithPerceptionTracking {
         VStack {
             if dataModel.isLoading {
                 HakoEmptyState(symbol: "arrow.left.arrow.right", title: "Loading...", isBusy: true)
@@ -263,6 +267,7 @@ public struct HakoConnectionListView: View {
                 }
                 .padding(.horizontal, HakoTheme.Layout.cardHorizontalInset)
             }
+        }
         }
     }
 }
@@ -372,6 +377,7 @@ public struct HakoConnectionListView: View {
         let closeAllConnections: () -> Void
 
         var body: some View {
+            WithPerceptionTracking {
             Menu {
                 Picker("State", selection: $connectionStateFilter) {
                     ForEach(ConnectionStateFilter.allCases) { state in
@@ -390,6 +396,7 @@ public struct HakoConnectionListView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
+            }
             }
         }
     }
@@ -413,10 +420,12 @@ public struct HakoConnectionListView: View {
 
 /// Re-renders its content when the connections data model changes.
 private struct HakoConnectionDataObserver<Content: View>: View {
-    @ObservedObject var dataModel: ConnectionDataModel
+    @Bindable var dataModel: ConnectionDataModel
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        WithPerceptionTracking {
         content()
+        }
     }
 }

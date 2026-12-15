@@ -20,6 +20,7 @@
 //  survives and the figures give way.
 //
 
+import Perception
 import SwiftUI
 
 /// A badge's role, which decides how strongly it reads.
@@ -56,8 +57,10 @@ public struct HakoBadge: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoStatusBadge(text, emphasis: emphasis ?? role.emphasis)
             .accessibilityHidden(true)
+        }
     }
 }
 
@@ -76,10 +79,12 @@ public struct HakoBadgeRow: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         if #available(iOS 16.0, macOS 13.0, tvOS 17.0, visionOS 1.0, *) {
             wrappingBody
         } else {
             compatBody
+        }
         }
     }
 
@@ -194,6 +199,7 @@ public struct HakoDataCard<Content: View, Header: View, Footer: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         VStack(alignment: .leading, spacing: HakoTheme.Spacing.compact) {
             header
 
@@ -210,6 +216,7 @@ public struct HakoDataCard<Content: View, Header: View, Footer: View>: View {
             }
 
             footer
+        }
         }
     }
 }
@@ -265,6 +272,7 @@ public struct HakoDataRow<Leading: View, Trailing: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HStack(alignment: .top, spacing: HakoTheme.Spacing.row) {
             leading
 
@@ -316,6 +324,7 @@ public struct HakoDataRow<Leading: View, Trailing: View>: View {
         .padding(.vertical, HakoTheme.Spacing.row)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+        }
     }
 }
 
@@ -365,6 +374,7 @@ public struct HakoMetricStack: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         // A fixed grid, not a right-aligned run of text.
         //
         // Each line was an icon and a value sized by their own text, so a row showing
@@ -401,6 +411,7 @@ public struct HakoMetricStack: View {
             }
         }
         .accessibilityElement(children: .combine)
+        }
     }
 }
 
@@ -428,6 +439,7 @@ public struct HakoSummaryCard<Content: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HakoCardSurface(
             fill: HakoProductPalette.system.card,
             separator: HakoProductPalette.system.separator,
@@ -439,6 +451,7 @@ public struct HakoSummaryCard<Content: View>: View {
             }
             .padding(HakoTheme.Layout.cardInnerPadding)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
         }
     }
 }
@@ -456,6 +469,7 @@ public struct HakoSummaryMetric: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         VStack(alignment: .leading, spacing: HakoTheme.Spacing.tight) {
             HStack(spacing: HakoTheme.Spacing.tight) {
                 if let symbol {
@@ -477,6 +491,7 @@ public struct HakoSummaryMetric: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+        }
     }
 }
 
@@ -495,6 +510,7 @@ public struct HakoSummaryMetrics<Content: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: HakoTheme.Spacing.standard) {
                 content
@@ -503,6 +519,7 @@ public struct HakoSummaryMetrics<Content: View>: View {
             HStack(alignment: .top, spacing: HakoTheme.Spacing.standard) {
                 content
             }
+        }
         }
     }
 }
@@ -553,6 +570,7 @@ public struct HakoExpandableGroupRow: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HStack(alignment: .center, spacing: HakoTheme.Spacing.compact) {
             Button(action: onToggle) {
                 HStack(alignment: .center, spacing: HakoTheme.Spacing.compact) {
@@ -578,6 +596,7 @@ public struct HakoExpandableGroupRow: View {
         }
         .padding(.vertical, HakoTheme.Spacing.compact)
         .accessibilityElement(children: .contain)
+        }
     }
 
     /// The strategy and the current selection as one line, in the reference's voice: the
@@ -667,6 +686,7 @@ public struct HakoProxyMemberRow: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HStack(spacing: HakoTheme.Spacing.compact) {
             Button(action: onSelect) {
                 HStack(spacing: HakoTheme.Spacing.compact) {
@@ -740,6 +760,7 @@ public struct HakoProxyMemberRow: View {
             }
         }
         .frame(minHeight: HakoTheme.Control.toggleRowMinHeight)
+        }
     }
 }
 
@@ -770,6 +791,7 @@ public struct HakoActionTile: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Button(action: action) {
             HakoActionTileLabel(title, systemImage: systemImage, tint: tint)
         }
@@ -777,6 +799,7 @@ public struct HakoActionTile: View {
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1 : HakoTheme.Opacity.disabled)
         .accessibilityLabel(Text(title))
+        }
     }
 }
 
@@ -805,6 +828,7 @@ public struct HakoActionTileLabel: View {
     /// the label in the same tint as the glyph, so the tile reads as one soft object rather
     /// than a filled badge with a caption under it.
     public var body: some View {
+        WithPerceptionTracking {
         VStack(spacing: HakoTheme.Spacing.compact - 2) {
             Image(systemName: systemImage)
                 .font(.title3)
@@ -827,6 +851,7 @@ public struct HakoActionTileLabel: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, HakoTheme.Spacing.row)
         .contentShape(Rectangle())
+        }
     }
 }
 
@@ -846,6 +871,7 @@ public struct HakoStatusLine: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HStack(spacing: HakoTheme.Spacing.compact) {
             if isBusy {
                 ProgressView()
@@ -869,6 +895,7 @@ public struct HakoStatusLine: View {
             }
         }
         .accessibilityElement(children: .combine)
+        }
     }
 }
 
@@ -917,6 +944,7 @@ public struct HakoInlineNotice: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         VStack(alignment: .leading, spacing: HakoTheme.Spacing.tight) {
             HStack(spacing: HakoTheme.Spacing.compact) {
                 Text(title)
@@ -948,5 +976,6 @@ public struct HakoInlineNotice: View {
         .padding(.vertical, HakoTheme.Spacing.compact)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("hako.notice")
+        }
     }
 }

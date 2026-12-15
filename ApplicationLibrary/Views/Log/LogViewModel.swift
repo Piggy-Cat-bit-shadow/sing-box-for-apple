@@ -250,7 +250,8 @@ public class LogDataModel: ObservableObject {
 }
 
 @MainActor
-public class LogViewModel: BaseViewModel {
+public class LogViewModel: ObservableObject {
+    @Published public var alert: AlertState?
     @Published public var selectedLogLevel: Int?
     @Published public var isPaused = false
     @Published public var searchText = ""

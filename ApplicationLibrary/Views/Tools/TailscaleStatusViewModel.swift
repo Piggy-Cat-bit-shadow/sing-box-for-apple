@@ -1,6 +1,7 @@
 import Foundation
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 public struct TailscalePeerData: Identifiable {
@@ -70,15 +71,16 @@ public struct TailscaleEndpointData: Identifiable {
 }
 
 @MainActor
+@Perceptible
 public final class TailscaleStatusViewModel: BaseViewModel {
-    @Published public var endpoints: [TailscaleEndpointData] = []
-    @Published public var isSubscribed = false
+    public var endpoints: [TailscaleEndpointData] = []
+    public var isSubscribed = false
 
-    public weak var peerStore: TailscaleSSHPeerStore?
-    public weak var environments: ExtensionEnvironments?
-    private var statusSubscription: LibboxTailscaleStatusSubscription?
+    @PerceptionIgnored public weak var peerStore: TailscaleSSHPeerStore?
+    @PerceptionIgnored public weak var environments: ExtensionEnvironments?
+    @PerceptionIgnored private var statusSubscription: LibboxTailscaleStatusSubscription?
     /// Who owns the subscription while the core is still answering with its handle.
-    private var ownership = SubscriptionOwnership()
+    @PerceptionIgnored private var ownership = SubscriptionOwnership()
 
     public func subscribe() {
         guard !isSubscribed else { return }
@@ -155,6 +157,12 @@ public final class TailscaleStatusViewModel: BaseViewModel {
         } catch {
             alert = AlertState(action: "logout", error: error)
         }
+    }
+
+    public func reauthenticate(endpointTag: String) async throws {
+        try await Task.detached {
+            try CommandTarget.standaloneClient().tailscaleReauthenticate(endpointTag)
+        }.value
     }
 
     fileprivate func updateSSHPeersOnService(_ endpoints: [TailscaleEndpointData]) {

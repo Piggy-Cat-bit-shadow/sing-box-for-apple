@@ -12,9 +12,44 @@ import os.log
 open class ExtensionProvider: NEPacketTunnelProvider {
     private static let logger = Logger(category: "ExtensionProvider")
 
-    public private(set) var commandServer: LibboxCommandServer?
+    private let stateLock = NSLock()
+    private var storedCommandServer: LibboxCommandServer?
+    public private(set) var commandServer: LibboxCommandServer? {
+        get {
+            stateLock.lock()
+            defer {
+                stateLock.unlock()
+            }
+            return storedCommandServer
+        }
+        set {
+            stateLock.lock()
+            defer {
+                stateLock.unlock()
+            }
+            storedCommandServer = newValue
+        }
+    }
+
     private lazy var platformInterface = ExtensionPlatformInterface(self)
-    public var tunnelOptions: [String: NSObject]?
+    private var storedTunnelOptions: [String: NSObject]?
+    public var tunnelOptions: [String: NSObject]? {
+        get {
+            stateLock.lock()
+            defer {
+                stateLock.unlock()
+            }
+            return storedTunnelOptions
+        }
+        set {
+            stateLock.lock()
+            defer {
+                stateLock.unlock()
+            }
+            storedTunnelOptions = newValue
+        }
+    }
+
     private var startOptionsURL: URL?
 
     /// Decides what a core failure report may do to this tunnel session (HK-P1-03).
@@ -160,7 +195,9 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             guard screenStateObserver == nil, let commandServer else {
                 return
             }
-            let observer = ScreenStateObserver(commandServer: commandServer)
+            let observer = ScreenStateObserver(commandServer: commandServer) { [weak self] in
+                self?.profileUpdater?.check()
+            }
             let result = observer.start()
             guard result.isStarted else {
                 writeMessage("(packet-tunnel) screen state observer: could not register \(result.failedNotificationNames.joined(separator: ", ")); the device axis is driven by sleep/wake only")
@@ -176,6 +213,9 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             screenStateObserver?.cancel()
             screenStateObserver = nil
         }
+    #endif
+    #if os(iOS) || os(tvOS)
+        private var profileUpdater: ExtensionProfileUpdater?
     #endif
 
     private func applyStartOptions(_ options: [String: NSObject]) throws {
@@ -238,7 +278,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         return ExtensionStartOptions.withoutDebugOptions(try ExtensionStartOptions.decode(data))
     }
 
-    private func resolveStartOptions(_ startOptions: [String: NSObject]?) throws -> [String: NSObject] {
+    private func resolveStartOptions(_ startOptions: [String: NSObject]?) async throws -> [String: NSObject] {
         if let startOptions, startOptions["configContent"] as? String != nil {
             return ExtensionStartOptions.resolve(explicit: startOptions, persisted: nil)
         }
@@ -249,7 +289,19 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             throw ExtensionStartupError("(packet-tunnel) error: load start options: \(error.localizedDescription)")
         }
         if let persistedOptions {
-            return ExtensionStartOptions.resolve(explicit: startOptions, persisted: persistedOptions)
+            var options = ExtensionStartOptions.resolve(explicit: startOptions, persisted: persistedOptions)
+            #if os(iOS) || os(tvOS)
+                do {
+                    let profileID = await SharedPreferences.selectedProfileID.get()
+                    if let profile = try await ProfileManager.get(profileID), profile.type != .icloud {
+                        options["configContent"] = try await NSString(string: profile.readAsync())
+                        options["profileID"] = NSNumber(value: profileID)
+                    }
+                } catch {
+                    Self.logger.error("read profile failed, using snapshot: \(error.localizedDescription, privacy: .public)")
+                }
+            #endif
+            return options
         }
         throw ExtensionStartupError("(packet-tunnel) error: missing start options")
     }
@@ -332,7 +384,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         #else
             let debugOptions = ExtensionStartOptions.DebugOptions()
         #endif
-        let effectiveOptions = try resolveStartOptions(startOptions)
+        let effectiveOptions = try await resolveStartOptions(startOptions)
         debugForcePacketFlowFallback = debugOptions.forcePacketFlowFallback
         try applyStartOptions(effectiveOptions)
         if effectiveOptions["configContent"] == nil {
@@ -500,6 +552,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
 
         _ = try await startService()
         writeMessage("(packet-tunnel): Here I stand")
+        #if os(iOS) || os(tvOS)
+            let profileUpdater = ExtensionProfileUpdater(self)
+            self.profileUpdater = profileUpdater
+            profileUpdater.check()
+        #endif
         #if os(iOS)
             startScreenStateObserver()
         #endif
@@ -1079,6 +1136,19 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         _ = try await startService(isReload: true)
     }
 
+    /// Reloads the currently selected remote profile with a body the extension's own profile
+    /// updater fetched. The profile identity is checked against the start options the tunnel was
+    /// created with so a stale refresh can never replace another profile's document.
+    func reloadService(configContent: String, profileID: Int64, isCurrent: @escaping () -> Bool) async throws {
+        guard isCurrent(), var options = tunnelOptions, (options["profileID"] as? NSNumber)?.int64Value == profileID else {
+            throw CancellationError()
+        }
+        options["configContent"] = NSString(string: configContent)
+        try persistStartOptions(options)
+        tunnelOptions = options
+        try await reloadService()
+    }
+
     /// How long the tunnel teardown waits for an in-flight service change before proceeding without it.
     ///
     /// Short on purpose: it only has to cover the ordinary case where the lock is free or released
@@ -1092,6 +1162,10 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             // the server through a weak reference, and `cancel()` fences the callbacks
             // synchronously, so nothing can reach the core once this returns.
             stopScreenStateObserver()
+        #endif
+        #if os(iOS) || os(tvOS)
+            profileUpdater?.cancel()
+            profileUpdater = nil
         #endif
         // Bounded: `stopTunnel` has to return. See `performStopService`.
         performStopService(waitingAtMost: Self.teardownLockTimeout)
@@ -1162,6 +1236,12 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     /// never installed. The change is invisible to every comparison the kernel can make, so it is
     /// made here, where the settings live.
     override open func handleAppMessage(_ messageData: Data) async -> Data? {
+        #if os(iOS) || os(tvOS)
+            profileUpdater?.cancel()
+            defer {
+                profileUpdater?.check()
+            }
+        #endif
         // The app's session query. It is JSON, not the start-options plist, so it is answered
         // before the plist decode - a request with no configuration would otherwise be reported as
         // a malformed apply. Nothing is staged and nothing changes: the answer is this process's
@@ -1587,6 +1667,9 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         }
         #if os(iOS)
             screenStateObserver?.resync()
+        #endif
+        #if os(iOS) || os(tvOS)
+            profileUpdater?.check()
         #endif
     }
 }

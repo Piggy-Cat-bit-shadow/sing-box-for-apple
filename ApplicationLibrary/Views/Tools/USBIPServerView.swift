@@ -1,11 +1,12 @@
 import Library
+import Perception
 import SwiftUI
 
 @MainActor
 public struct USBIPServerView: View {
-    @ObservedObject var viewModel: USBIPStatusViewModel
+    let viewModel: USBIPStatusViewModel
     #if os(macOS)
-        @EnvironmentObject private var providerViewModel: USBIPProviderViewModel
+        @EnvironmentModel private var providerViewModel: USBIPProviderViewModel
         @State private var detailDevice: USBSharedDeviceData?
     #endif
     @Environment(\.dismiss) private var dismiss
@@ -25,42 +26,53 @@ public struct USBIPServerView: View {
     }
 
     public var body: some View {
-        FormView {
-            if let server {
-                Section {
-                    deviceSection(server)
-                } header: {
-                    Text("Devices")
-                } footer: {
-                    providerFooter
+        WithPerceptionTracking {
+            #if os(macOS)
+                @Bindable var providerViewModel = providerViewModel
+            #endif
+            FormView {
+                if let server {
+                    Section {
+                        deviceSection(server)
+                    } header: {
+                        Text("Devices")
+                    } footer: {
+                        if !server.readOnly {
+                            providerFooter
+                        }
+                    }
                 }
             }
-        }
-        .navigationTitle(navigationTitleKey)
-        #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-        #endif
-        #if os(macOS)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                addDeviceMenu
-            }
-        }
-        .alert($providerViewModel.alert)
-        .onAppear {
-            providerViewModel.reloadLocalDevices()
-        }
-        .background {
-            NavigationDestinationCompat(isPresented: detailActive) {
-                if let detailDevice {
-                    USBIPDeviceView(device: detailDevice)
+            .navigationTitle(navigationTitleKey)
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            #if os(macOS)
+            .toolbar {
+                if server?.readOnly == false {
+                    ToolbarItem(placement: .primaryAction) {
+                        addDeviceMenu
+                    }
                 }
             }
-        }
-        #endif
-        .onChangeCompat(of: server == nil) { isNil in
-            if isNil {
-                dismiss()
+            .alert($providerViewModel.alert)
+            .onAppear {
+                if server?.readOnly == false {
+                    providerViewModel.reloadLocalDevices()
+                }
+            }
+            .background {
+                NavigationDestinationCompat(isPresented: detailActive) {
+                    if let detailDevice {
+                        USBIPDeviceView(device: detailDevice)
+                    }
+                }
+            }
+            #endif
+            .onChangeCompat(of: server == nil) { isNil in
+                if isNil {
+                    dismiss()
+                }
             }
         }
     }
@@ -68,13 +80,15 @@ public struct USBIPServerView: View {
     @ViewBuilder
     private func deviceSection(_ server: USBIPServerData) -> some View {
         #if os(macOS)
-            let pending = pendingLocalDevices(visibleDevices: server.devices)
+            let pending = server.readOnly ? [] : pendingLocalDevices(visibleDevices: server.devices)
             if server.devices.isEmpty, pending.isEmpty {
                 Text("No devices shared yet.")
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(server.devices) { device in
-                    deviceLink(device)
+                    WithPerceptionTracking {
+                        deviceLink(device)
+                    }
                 }
                 ForEach(pending) { device in
                     pendingDeviceRow(device)
@@ -96,7 +110,7 @@ public struct USBIPServerView: View {
         let state = usbDeviceState(device.state)
         let label = deviceRowLabel(name: device.displayName, dotColor: state.color, stateLabel: state.label)
         #if os(macOS)
-            let isProvided = providerViewModel.providedDevice(serverTag: serverTag, deviceID: device.deviceID) != nil
+            let isProvided = server?.readOnly == false && providerViewModel.providedDevice(serverTag: serverTag, deviceID: device.deviceID) != nil
             return DeviceRow(
                 label: label,
                 onOpen: { detailDevice = device },

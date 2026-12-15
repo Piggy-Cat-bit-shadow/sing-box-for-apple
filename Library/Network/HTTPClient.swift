@@ -58,6 +58,11 @@ public class HTTPClient {
         client.modernTLS()
     }
 
+    public init(_ client: any LibboxHTTPClientProtocol) {
+        self.client = client
+        client.modernTLS()
+    }
+
     public func getString(
         _ url: String?,
         headers: [String: String] = [:],

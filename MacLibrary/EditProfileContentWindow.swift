@@ -1,107 +1,110 @@
 import ApplicationLibrary
 import Library
+import Perception
 import SwiftUI
 
 struct EditProfileContentWindow: View {
     let context: EditProfileContentView.Context?
 
-    @StateObject private var viewModel: EditProfileContentViewModel
+    @StateModel private var viewModel: EditProfileContentViewModel
     @State private var showDiscardAlert = false
-    @State private var windowState = WindowState()
+    @StateModel private var windowState = WindowState()
 
     private let readOnly: Bool
 
     init(context: EditProfileContentView.Context?) {
         self.context = context
         readOnly = context?.readOnly == true
-        _viewModel = StateObject(wrappedValue: EditProfileContentViewModel(profileID: context?.profileID))
+        _viewModel = StateModel(wrappedValue: EditProfileContentViewModel(profileID: context?.profileID))
     }
 
     @Environment(\.profileEditor) private var profileEditor
 
     var body: some View {
-        Group {
-            if context == nil {
-                Color.clear
-            } else if viewModel.isLoading {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .task {
-                        await viewModel.loadContent()
-                    }
-            } else {
-                editorView
-                    .onChangeCompat(of: viewModel.profileContent) {
-                        viewModel.markAsChanged()
-                    }
-            }
-        }
-        .frame(minWidth: 600, minHeight: 400)
-        .background(WindowAccessor { window in
-            guard let window else { return }
-            window.isRestorable = false
-            if context == nil {
-                window.close()
-                return
-            }
-            if windowState.window == nil {
-                windowState.window = window
-                windowState.onClose = { [weak viewModel] in
-                    viewModel?.reset()
-                }
-                let delegate = WindowCloseDelegate(
-                    windowState: windowState,
-                    hasUnsavedChanges: { [weak viewModel] in
-                        viewModel?.isChanged == true
-                    },
-                    showAlert: {
-                        showDiscardAlert = true
-                    }
-                )
-                windowState.delegate = delegate
-                window.delegate = delegate
-            }
-        })
-        .onExitCommand {
-            handleClose()
-        }
-        .alert("Unsaved Changes", isPresented: $showDiscardAlert) {
-            Button("Don't Save", role: .destructive) {
-                windowState.forceClose()
-            }
-            Button("Cancel", role: .cancel) {}
-            if !readOnly {
-                Button("Save") {
-                    Task {
-                        await viewModel.saveContent()
-                        if viewModel.alert == nil {
-                            windowState.forceClose()
+        WithPerceptionTracking {
+            Group {
+                if context == nil {
+                    Color.clear
+                } else if viewModel.isLoading {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .task {
+                            await viewModel.loadContent()
                         }
-                    }
+                } else {
+                    editorView
+                        .onChangeCompat(of: viewModel.profileContent) {
+                            viewModel.markAsChanged()
+                        }
                 }
             }
-        } message: {
-            Text("Do you want to save the changes you made?")
-        }
-        .alert($viewModel.alert)
-        .navigationTitle(navigationTitle)
-        .toolbar {
-            ToolbarItemGroup(placement: .navigation) {
+            .frame(minWidth: 600, minHeight: 400)
+            .background(WindowAccessor { window in
+                guard let window else { return }
+                window.isRestorable = false
+                if context == nil {
+                    window.close()
+                    return
+                }
+                if windowState.window == nil {
+                    windowState.window = window
+                    windowState.onClose = { [weak viewModel] in
+                        viewModel?.reset()
+                    }
+                    let delegate = WindowCloseDelegate(
+                        windowState: windowState,
+                        hasUnsavedChanges: { [weak viewModel] in
+                            viewModel?.isChanged == true
+                        },
+                        showAlert: {
+                            showDiscardAlert = true
+                        }
+                    )
+                    windowState.delegate = delegate
+                    window.delegate = delegate
+                }
+            })
+            .onExitCommand {
+                handleClose()
+            }
+            .alert("Unsaved Changes", isPresented: $showDiscardAlert) {
+                Button("Don't Save", role: .destructive) {
+                    windowState.forceClose()
+                }
+                Button("Cancel", role: .cancel) {}
                 if !readOnly {
-                    Button {
+                    Button("Save") {
                         Task {
                             await viewModel.saveContent()
+                            if viewModel.alert == nil {
+                                windowState.forceClose()
+                            }
                         }
-                    } label: {
-                        Label("Save", image: "save")
                     }
-                    .keyboardShortcut("s", modifiers: .command)
-                    .disabled(!viewModel.isChanged)
-                } else {
-                    Button {
-                        NSPasteboard.general.setString(viewModel.profileContent, forType: .string)
-                    } label: {
-                        Label("Copy", systemImage: "doc.on.clipboard")
+                }
+            } message: {
+                Text("Do you want to save the changes you made?")
+            }
+            .alert($viewModel.alert)
+            .navigationTitle(navigationTitle)
+            .toolbar {
+                ToolbarItemGroup(placement: .navigation) {
+                    if !readOnly {
+                        Button {
+                            Task {
+                                await viewModel.saveContent()
+                            }
+                        } label: {
+                            Label("Save", image: "save")
+                        }
+                        .keyboardShortcut("s", modifiers: .command)
+                        .disabled(!viewModel.isChanged)
+                    } else {
+                        Button {
+                            NSPasteboard.general.setString(viewModel.profileContent, forType: .string)
+                        } label: {
+                            Label("Copy", systemImage: "doc.on.clipboard")
+                        }
                     }
                 }
             }
@@ -130,7 +133,7 @@ struct EditProfileContentWindow: View {
     }
 
     private var defaultEditorView: some View {
-        Group {
+        return Group {
             if readOnly {
                 TextEditor(text: .constant(viewModel.profileContent))
             } else {
@@ -152,8 +155,9 @@ struct EditProfileContentWindow: View {
     }
 }
 
+@Perceptible
 private class WindowState {
-    weak var window: NSWindow?
+    @PerceptionIgnored weak var window: NSWindow?
     var delegate: WindowCloseDelegate?
     var onClose: (() -> Void)?
 

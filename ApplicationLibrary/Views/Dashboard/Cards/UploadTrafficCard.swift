@@ -1,14 +1,15 @@
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 public struct UploadTrafficCard: View {
-    @EnvironmentObject private var commandClient: CommandClient
+    @EnvironmentModel private var commandClient: CommandClient
 
     public init() {}
 
     public var body: some View {
-        DashboardCardView(title: "") {
+        WithPerceptionTracking {
             VStack(alignment: .leading, spacing: 8) {
                 DashboardCardHeader(icon: "arrow.up.circle.fill", title: "Upload")
 

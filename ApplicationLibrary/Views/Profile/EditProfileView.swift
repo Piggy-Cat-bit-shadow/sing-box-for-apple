@@ -1,26 +1,30 @@
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 @MainActor
 public struct EditProfileView: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var profile: Profile
-    @StateObject private var viewModel = EditProfileViewModel()
+    @EnvironmentModel private var profile: Profile
+    @StateModel private var viewModel = EditProfileViewModel()
 
     public init() {}
 
     public var body: some View {
-        #if os(macOS)
-            macOSBody
-        #else
-            iOSBody
-        #endif
+        WithPerceptionTracking {
+            #if os(macOS)
+                macOSBody
+            #else
+                iOSBody
+            #endif
+        }
     }
 
     private var formContent: some View {
-        FormView {
+        @Bindable var profile = profile
+        return FormView {
             Section {
                 FormItem(String(localized: "Name")) {
                     TextField("Name", text: $profile.name, prompt: Text("Required"))
@@ -48,13 +52,7 @@ public struct EditProfileView: View {
                         #endif
                     }
                     Toggle("Auto Update", isOn: $profile.autoUpdate)
-                    FormItem(String(localized: "Auto Update Interval")) {
-                        TextField("Auto Update Interval", text: $profile.autoUpdateInterval.stringBinding(defaultValue: 60), prompt: Text("In Minutes"))
-                            .multilineTextAlignment(.trailing)
-                        #if !os(macOS)
-                            .keyboardType(.numberPad)
-                        #endif
-                    }
+                    ProfileUpdateIntervalField(interval: $profile.autoUpdateInterval)
                 }
             } footer: {
                 if profile.type == .icloud {
@@ -76,7 +74,7 @@ public struct EditProfileView: View {
 
     #if os(macOS)
         private var macOSBody: some View {
-            VStack(alignment: .leading, spacing: 0) {
+            return VStack(alignment: .leading, spacing: 0) {
                 Text("Edit Profile")
                     .font(.headline)
                     .padding(.horizontal, 20)
@@ -102,7 +100,7 @@ public struct EditProfileView: View {
         }
     #else
         private var iOSBody: some View {
-            formContent
+            return formContent
                 .onChangeCompat(of: profile.name) {
                     viewModel.markAsChanged()
                 }

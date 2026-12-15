@@ -42,16 +42,19 @@
 //  is not applied at all, which is what tells the page a tunnel does not exist yet.
 //
 
+import Perception
 import ApplicationLibrary
 import Library
 import NetworkExtension
 import SwiftUI
 
+private typealias Bindable = Perception.Bindable
+
 /// The phone presentation's page for a `NavigationPage`.
 struct HakoPageContent: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
     let page: NavigationPage
-    @ObservedObject var dashboard: DashboardViewModel
+    @Bindable var dashboard: DashboardViewModel
     let cardConfiguration: DashboardCardConfiguration
 
     /// The stand-in the page reads before a tunnel exists.
@@ -60,7 +63,7 @@ struct HakoPageContent: View {
     /// and a fresh instance on every body evaluation would publish to every reader on every redraw.
     /// `ExtensionProfile`'s only public initialiser takes an `NEVPNManager`, and this is the manager
     /// the client has before a tunnel is installed - the same one the rest of the client starts from.
-    @StateObject private var placeholderProfile = ExtensionProfile(NEVPNManager.shared())
+    @StateModel private var placeholderProfile = ExtensionProfile(NEVPNManager.shared())
 
     /// What went wrong installing the tunnel, if it did.
     ///
@@ -72,6 +75,7 @@ struct HakoPageContent: View {
     @State private var installAlert: AlertState?
 
     var body: some View {
+        WithPerceptionTracking {
         Group {
             switch page {
             case .dashboard:
@@ -93,6 +97,7 @@ struct HakoPageContent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         .background(Color(uiColor: .systemGroupedBackground))
         .alert($installAlert)
+        }
     }
 
     /// Home, with the extension profile in the environment when one exists.
@@ -116,7 +121,7 @@ struct HakoPageContent: View {
                 profileLoadFailure: environments.profileLoadFailure,
                 cardConfiguration: cardConfiguration
             )
-            .environmentObject(profile)
+            .environmentModel(profile)
         } else {
             // No tunnel installed. The page still draws - it is the screen that explains what to do
             // next - so it gets a placeholder profile whose status is `.invalid`, which is exactly
@@ -133,7 +138,7 @@ struct HakoPageContent: View {
                 installTunnel: installTunnel,
                 cardConfiguration: cardConfiguration
             )
-            .environmentObject(placeholderProfile)
+            .environmentModel(placeholderProfile)
         }
     }
 

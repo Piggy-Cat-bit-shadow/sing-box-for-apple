@@ -14,75 +14,82 @@
 
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 @MainActor
-public protocol HakoOutboundSelectable: ObservableObject {
+public protocol HakoOutboundSelectable: AnyObject, Perceptible {
     var selectedOutbound: String { get set }
     var isRunning: Bool { get }
     func cancel()
 }
 
 public struct HakoToolOutboundSection<VM: HakoOutboundSelectable>: View {
-    @ObservedObject var profile: ExtensionProfile
-    @ObservedObject var viewModel: VM
+    @Bindable var profile: ExtensionProfile
+    @Bindable var viewModel: VM
 
     public var body: some View {
-        Group {
-            if profile.status.isConnectedStrict {
-                OutboundPickerLink(viewModel: viewModel)
-            }
-        }
-        .onChangeCompat(of: profile.status) { status in
-            if !status.isConnectedStrict {
-                if viewModel.isRunning {
-                    viewModel.cancel()
+        WithPerceptionTracking {
+            Group {
+                if profile.status.isConnectedStrict {
+                    OutboundPickerLink(viewModel: viewModel)
                 }
-                viewModel.selectedOutbound = ""
+            }
+            .onChangeCompat(of: profile.status) { status in
+                if !status.isConnectedStrict {
+                    if viewModel.isRunning {
+                        viewModel.cancel()
+                    }
+                    viewModel.selectedOutbound = ""
+                }
             }
         }
     }
 }
 
 public struct HakoRemoteToolOutboundSection<VM: HakoOutboundSelectable>: View {
-    @ObservedObject var commandClient: CommandClient
-    @ObservedObject var viewModel: VM
+    @Bindable var commandClient: CommandClient
+    @Bindable var viewModel: VM
 
     public init(commandClient: CommandClient, viewModel: VM) {
-        _commandClient = ObservedObject(wrappedValue: commandClient)
-        _viewModel = ObservedObject(wrappedValue: viewModel)
+        _commandClient = Bindable(wrappedValue: commandClient)
+        _viewModel = Bindable(wrappedValue: viewModel)
     }
 
     public var body: some View {
-        Group {
-            if commandClient.isConnected {
-                OutboundPickerLink(viewModel: viewModel)
-            }
-        }
-        .onChangeCompat(of: commandClient.isConnected) { isConnected in
-            if !isConnected {
-                if viewModel.isRunning {
-                    viewModel.cancel()
+        WithPerceptionTracking {
+            Group {
+                if commandClient.isConnected {
+                    OutboundPickerLink(viewModel: viewModel)
                 }
-                viewModel.selectedOutbound = ""
+            }
+            .onChangeCompat(of: commandClient.isConnected) { isConnected in
+                if !isConnected {
+                    if viewModel.isRunning {
+                        viewModel.cancel()
+                    }
+                    viewModel.selectedOutbound = ""
+                }
             }
         }
     }
 }
 
 private struct OutboundPickerLink<VM: HakoOutboundSelectable>: View {
-    @ObservedObject var viewModel: VM
+    @Bindable var viewModel: VM
 
     var body: some View {
-        FormNavigationLink {
-            HakoOutboundPickerView(selectedOutbound: $viewModel.selectedOutbound)
-        } label: {
-            HStack {
-                Text("Outbound")
-                Spacer()
-                Text(viewModel.selectedOutbound.isEmpty ? String(localized: "Default") : viewModel.selectedOutbound)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
+        WithPerceptionTracking {
+            FormNavigationLink {
+                HakoOutboundPickerView(selectedOutbound: $viewModel.selectedOutbound)
+            } label: {
+                HStack {
+                    Text("Outbound")
+                    Spacer()
+                    Text(viewModel.selectedOutbound.isEmpty ? String(localized: "Default") : viewModel.selectedOutbound)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
             }
         }
     }
@@ -91,7 +98,7 @@ private struct OutboundPickerLink<VM: HakoOutboundSelectable>: View {
 @MainActor
 public struct HakoOutboundPickerView: View {
     @Binding var selectedOutbound: String
-    @StateObject private var commandClient = CommandClient(.outbounds)
+    @StateModel private var commandClient = CommandClient(.outbounds)
     @State private var outbounds: [OutboundGroupItem] = []
     @State private var searchText = ""
     @Environment(\.dismiss) private var dismiss
@@ -104,6 +111,7 @@ public struct HakoOutboundPickerView: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         List {
             Button {
                 selectedOutbound = ""
@@ -167,9 +175,12 @@ public struct HakoOutboundPickerView: View {
         .onDisappear {
             commandClient.disconnect()
         }
-        .onReceive(commandClient.$outbounds) { goOutbounds in
-            guard let goOutbounds else { return }
-            outbounds = goOutbounds.map { OutboundGroupItem($0) }
+        .task {
+            for await goOutbounds in Perceptions({ commandClient.outbounds }) {
+                guard let goOutbounds else { continue }
+                outbounds = goOutbounds.map { OutboundGroupItem($0) }
+            }
+        }
         }
     }
 }

@@ -23,13 +23,14 @@
 
     @MainActor
     struct HakoTerminalSessionContentView: View {
-        @ObservedObject var viewModel: TerminalWrapperViewModel
+        @Bindable var viewModel: TerminalWrapperViewModel
         let presentedSession: TailscaleSSHPresentedSession
         var isActive: Bool = true
         var onCloseSession: (() -> Void)?
         @Environment(\.dismiss) private var dismiss
 
         var body: some View {
+            WithPerceptionTracking {
             ZStack {
                 #if os(iOS)
                     Color(uiColor: .systemBackground)
@@ -96,6 +97,7 @@
                         .padding()
                     }
                 }
+            }
             }
         }
 

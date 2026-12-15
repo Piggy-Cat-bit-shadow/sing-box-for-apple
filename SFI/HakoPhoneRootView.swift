@@ -33,6 +33,7 @@
 //  edited.
 //
 
+import Perception
 import ApplicationLibrary
 import Combine
 import Libbox
@@ -42,8 +43,8 @@ import SwiftUI
 
 struct HakoPhoneRootView: View {
     @Environment(\.scenePhase) private var scenePhase
-    @EnvironmentObject private var environments: ExtensionEnvironments
-    @EnvironmentObject private var sendManager: TaildropSendManager
+    @EnvironmentModel private var environments: ExtensionEnvironments
+    @EnvironmentModel private var sendManager: TaildropSendManager
 
     @State private var selection: NavigationPage = {
         if Variant.screenshotMode,
@@ -64,8 +65,8 @@ struct HakoPhoneRootView: View {
     /// The dashboard already builds this object and reloads it; the phone's Home reads the same one
     /// rather than growing a second. `DashboardView` creates its own for the iPad, which is correct:
     /// the two roots are never alive together.
-    @StateObject private var dashboard = DashboardViewModel()
-    @StateObject private var cardConfiguration = DashboardCardConfiguration()
+    @StateModel private var dashboard = DashboardViewModel()
+    @StateModel private var cardConfiguration = DashboardCardConfiguration()
     /// Groups and connections are presented as sheets, so their presentation state lives at the root
     /// and reaches the page through `\.hakoHomeActions`.
     @State private var showGroups = false
@@ -80,10 +81,12 @@ struct HakoPhoneRootView: View {
     }
 
     var body: some View {
+        WithPerceptionTracking {
         if Variant.screenshotMode {
             mainBody.preferredColorScheme(.dark)
         } else {
             mainBody
+        }
         }
     }
 
@@ -118,7 +121,7 @@ struct HakoPhoneRootView: View {
     /// disconnecting lives: the tab bar has no room for it, and a modal "you are in remote
     /// mode" interstitial is not a thing anyone wants.
     private struct RemoteControlChipModifier: ViewModifier {
-        @EnvironmentObject private var environments: ExtensionEnvironments
+        @EnvironmentModel private var environments: ExtensionEnvironments
 
         func body(content: Content) -> some View {
             content.toolbar {
@@ -132,10 +135,11 @@ struct HakoPhoneRootView: View {
     }
 
     private struct RemoteControlChip: View {
-        @EnvironmentObject private var environments: ExtensionEnvironments
+        @EnvironmentModel private var environments: ExtensionEnvironments
         let serverName: String
 
         var body: some View {
+            WithPerceptionTracking {
             Menu {
                 Section(serverName) {
                     RemoteUptimeText(commandClient: environments.commandClient)
@@ -154,6 +158,7 @@ struct HakoPhoneRootView: View {
                 .font(.footnote.weight(.medium))
             }
             .accessibilityLabel(Text("Remote control: \(serverName)"))
+            }
         }
     }
 
@@ -227,15 +232,17 @@ struct HakoPhoneRootView: View {
                     Task { await dashboard.reloadSystemProxy() }
                 }
             }
-            .onReceive(environments.$extensionProfile) { profile in
-                // `DashboardView` does this for the same reason: the Home page's environment needs
-                // the profile object, and its presence is what tells the page a tunnel exists.
-                dashboard.setEnvironments(environments)
-                // The original's third connect site. A tunnel that is started after the app launched -
-                // from the Home button, or from the system - is what makes the command client worth
-                // opening, and that is exactly when the groups arrive.
-                if profile?.status.isConnected == true {
-                    environments.connect()
+            .task {
+                for await profile in Perceptions({ environments.extensionProfile }) {
+                    // `DashboardView` does this for the same reason: the Home page's environment needs
+                    // the profile object, and its presence is what tells the page a tunnel exists.
+                    dashboard.setEnvironments(environments)
+                    // The original's third connect site. A tunnel that is started after the app launched -
+                    // from the Home button, or from the system - is what makes the command client worth
+                    // opening, and that is exactly when the groups arrive.
+                    if profile?.status.isConnected == true {
+                        environments.connect()
+                    }
                 }
             }
             .onChangeCompat(of: selection) { newValue in
@@ -315,15 +322,17 @@ struct HakoPhoneRootView: View {
     /// `Color.clear` so it draws nothing; the phone's root is behind it and must not shift.
     @MainActor
     private struct ProfileStatusObserver: View {
-        @ObservedObject var profile: ExtensionProfile
+        let profile: ExtensionProfile
         let onChange: (NEVPNStatus?) -> Void
 
         var body: some View {
+            WithPerceptionTracking {
             Color.clear
                 .allowsHitTesting(false)
                 .onChangeCompat(of: profile.status) { status in
                     onChange(status)
                 }
+            }
         }
     }
 

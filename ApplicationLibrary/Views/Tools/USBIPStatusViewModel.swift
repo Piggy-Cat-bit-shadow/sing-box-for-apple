@@ -1,6 +1,7 @@
 import Foundation
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 public struct USBInterfaceData: Identifiable {
@@ -46,19 +47,21 @@ public struct USBSharedDeviceData: Identifiable {
 public struct USBIPServerData: Identifiable {
     public let id: String
     public let serverTag: String
+    public let readOnly: Bool
     public let devices: [USBSharedDeviceData]
 }
 
 @MainActor
+@Perceptible
 public final class USBIPStatusViewModel: BaseViewModel {
-    @Published public var servers: [USBIPServerData] = []
-    @Published public var isSubscribed = false
+    public var servers: [USBIPServerData] = []
+    public var isSubscribed = false
 
     private static let minAPIVersionUSBIP: Int32 = 2
 
-    private var statusSubscription: LibboxUSBIPServerStatusSubscription?
+    @PerceptionIgnored private var statusSubscription: LibboxUSBIPServerStatusSubscription?
     /// Who owns the subscription while the core is still answering with its handle.
-    private var ownership = SubscriptionOwnership()
+    @PerceptionIgnored private var ownership = SubscriptionOwnership()
 
     public func subscribe() {
         guard !isSubscribed else { return }
@@ -161,7 +164,7 @@ public final class USBIPStatusViewModel: BaseViewModel {
                     }
                 }
             }
-            return USBIPServerData(id: server.serverTag, serverTag: server.serverTag, devices: devices)
+            return USBIPServerData(id: server.serverTag, serverTag: server.serverTag, readOnly: server.readOnly, devices: devices)
         }
 
         private static func convertDevice(_ device: LibboxUSBSharedDevice) -> USBSharedDeviceData {

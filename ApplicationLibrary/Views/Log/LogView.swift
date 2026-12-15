@@ -1,3 +1,4 @@
+import Perception
 import Library
 import SwiftUI
 #if !os(tvOS)
@@ -10,17 +11,19 @@ import SwiftUI
 #endif
 
 public struct LogView: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
 
     public init() {}
 
     public var body: some View {
+        WithPerceptionTracking {
         LogViewContent(commandClient: environments.commandClient, initialSearchText: environments.logSearchText)
+        }
     }
 }
 
 private struct LogViewContent: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
     /// The shell's own page selection; see the same hook on the phone's Logs page.
     @Environment(\.selection) private var selection
     @StateObject private var viewModel: LogViewModel
@@ -34,6 +37,7 @@ private struct LogViewContent: View {
     }
 
     var body: some View {
+        WithPerceptionTracking {
         #if os(tvOS)
             LogContentInnerView(dataModel: viewModel.dataModel, viewModel: viewModel)
                 .onAppear {
@@ -73,6 +77,7 @@ private struct LogViewContent: View {
                 }
             #endif
         #endif
+        }
     }
 
     #if !os(tvOS)
@@ -288,6 +293,7 @@ private struct LogViewContent: View {
         var remoteServers: [RemoteServer] = []
 
         var body: some View {
+            WithPerceptionTracking {
             Menu {
                 if #unavailable(iOS 16.0) {
                     // iOS 15 renders a bare Picker inline; wrap it to match the iOS 16+ submenu
@@ -327,6 +333,7 @@ private struct LogViewContent: View {
             } label: {
                 Label("Others", systemImage: "line.3.horizontal.circle")
             }
+            }
         }
 
         private var logLevelPicker: some View {
@@ -346,13 +353,14 @@ private struct LogViewContent: View {
 #endif
 
 private struct LogContentInnerView: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
+    @EnvironmentModel private var environments: ExtensionEnvironments
     @ObservedObject var dataModel: LogDataModel
     @ObservedObject var viewModel: LogViewModel
     @Environment(\.colorScheme) private var colorScheme
     private let logFont = Font.system(.caption2, design: .monospaced)
 
     var body: some View {
+        WithPerceptionTracking {
         if Variant.screenshotMode {
             previewContent
         } else if dataModel.isEmpty {
@@ -361,6 +369,7 @@ private struct LogContentInnerView: View {
             emptyContent
         } else {
             logScrollView
+        }
         }
     }
 
@@ -529,6 +538,7 @@ private struct LogContentInnerView: View {
         @State private var showShareSheet = false
 
         var body: some View {
+            WithPerceptionTracking {
             Color.clear
                 .fileExporter(
                     isPresented: $dataModel.showFileExporter,
@@ -562,6 +572,7 @@ private struct LogContentInnerView: View {
                         Task { await dataModel.cleanupLogFile(url) }
                     }
                 }
+            }
         }
     }
 

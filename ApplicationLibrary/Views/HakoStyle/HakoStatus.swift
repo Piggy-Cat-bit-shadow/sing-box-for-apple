@@ -10,6 +10,7 @@
 //  anything interactive belongs in `HakoValueRow`'s trailing slot instead.
 //
 
+import Perception
 import SwiftUI
 
 /// A compact state pill: a tinted capsule with a short label.
@@ -41,6 +42,7 @@ public struct HakoStatusBadge: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Text(text)
             .font(.caption.weight(.semibold))
             .monospacedDigit()
@@ -52,6 +54,7 @@ public struct HakoStatusBadge: View {
                     .fill(emphasis.tint.opacity(0.14))
             )
             .accessibilityLabel(text)
+        }
     }
 }
 
@@ -66,6 +69,7 @@ public struct HakoStatusDot: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HStack(spacing: HakoTheme.Spacing.compact - 2) {
             Circle()
                 .fill(color)
@@ -77,6 +81,7 @@ public struct HakoStatusDot: View {
                 .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
+        }
     }
 }
 
@@ -124,6 +129,7 @@ public struct HakoCardTitle: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HStack(spacing: HakoTheme.Spacing.compact) {
             if let systemImage {
                 Image(systemName: systemImage)
@@ -137,6 +143,7 @@ public struct HakoCardTitle: View {
             if let trailing {
                 trailing
             }
+        }
         }
     }
 }
@@ -165,6 +172,7 @@ public struct HakoCardLine: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HStack(alignment: .firstTextBaseline, spacing: HakoTheme.Spacing.compact) {
             label
             Spacer(minLength: HakoTheme.Spacing.compact)
@@ -176,6 +184,7 @@ public struct HakoCardLine: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
+        }
     }
 
     @ViewBuilder
@@ -222,6 +231,7 @@ public struct HakoCardLineTrailing<Trailing: View>: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         HStack(alignment: .firstTextBaseline, spacing: HakoTheme.Spacing.compact) {
             if let systemImage {
                 Label {
@@ -241,6 +251,7 @@ public struct HakoCardLineTrailing<Trailing: View>: View {
             trailing
         }
         .accessibilityElement(children: .combine)
+        }
     }
 }
 
@@ -259,11 +270,13 @@ public struct HakoMetricText: View {
     }
 
     public var body: some View {
+        WithPerceptionTracking {
         Text(text)
             .font(HakoTheme.FontRole.metric)
             .foregroundStyle(tint ?? .secondary)
             .lineLimit(1)
             .accessibilityLabel(text)
+        }
     }
 }
 

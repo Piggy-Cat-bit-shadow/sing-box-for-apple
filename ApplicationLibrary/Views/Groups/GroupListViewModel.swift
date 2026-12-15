@@ -1,29 +1,31 @@
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 @MainActor
+@Perceptible
 public class GroupListViewModel: BaseViewModel {
-    @Published public var groups: [OutboundGroup] = []
-    @Published public var testingGroups: Set<String> = []
+    public var groups: [OutboundGroup] = []
+    public var testingGroups: Set<String> = []
     /// The members whose latency is being measured right now.
     ///
     /// A group test measures every member, so the members carry the state as well as the group:
     /// without it a sweep over a hundred and thirty-seven nodes shows one spinner on the header and
     /// nothing on the rows it is actually working through. `HakoGroupListView` reads this to put the
     /// spinner on the row, which is why the set exists here rather than in the page.
-    @Published public var testingItems: Set<String> = []
+    public var testingItems: Set<String> = []
 
-    private var pendingExpands: [String: Bool] = [:]
+    @PerceptionIgnored private var pendingExpands: [String: Bool] = [:]
     /// The latest selection attempt per group.
     ///
     /// A group tag could not tell two attempts apart: `pendingSelections[groupTag]` was overwritten
     /// by the next tap and then settled whichever answer arrived last. The kernel now echoes the
     /// request id and the group revision of every selection, so the ledger can decide - for each
     /// answer - whether it still owns the row.
-    private var selectionLedger = SelectionLedger()
+    @PerceptionIgnored private var selectionLedger = SelectionLedger()
     /// The in-flight task per group, so a newer tap cancels the older one instead of racing it.
-    private var selectionTasks: [String: Task<Void, Never>] = [:]
+    @PerceptionIgnored private var selectionTasks: [String: Task<Void, Never>] = [:]
 
     override public init() {
         super.init()

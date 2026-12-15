@@ -1,47 +1,49 @@
 import Library
+import Perception
 import SwiftUI
 
 public struct GroupListView: View {
-    @EnvironmentObject private var environments: ExtensionEnvironments
-    @StateObject private var viewModel = GroupListViewModel()
+    enum Space {
+        case list, group
+    }
+
+    @EnvironmentModel private var environments: ExtensionEnvironments
+    @StateModel private var viewModel = GroupListViewModel()
 
     public init() {}
     public var body: some View {
-        VStack {
-            if viewModel.isLoading {
-                Text("Loading...")
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+        WithPerceptionTracking {
+            VStack {
+                if viewModel.isLoading {
+                    Text("Loading...")
+                } else {
+                    FormView {
                         ForEach(viewModel.groups, id: \.tag) { group in
-                            if group.isExpand {
-                                Section {
-                                    GroupContentView(group: group)
-                                        .padding(.bottom, 14)
-                                } header: {
-                                    GroupHeaderView(group: group)
+                            Section {
+                                LazyVStack(spacing: 0, pinnedViews: group.isExpand ? [.sectionHeaders] : []) {
+                                    Section {
+                                        GroupContentView(group: group)
+                                    } header: {
+                                        GroupHeaderView(group: group)
+                                            .padding(.bottom, 10)
+                                    }
                                 }
-                            } else {
-                                GroupHeaderView(group: group)
-                                GroupContentView(group: group)
-                                    .padding(.bottom, 14)
+                                .coordinateSpace(name: Space.group)
                             }
                         }
-                    }.padding(16)
+                    }
+                    .coordinateSpace(name: Space.list)
                 }
             }
-        }
-        #if os(iOS)
-        .background(Color(uiColor: .systemGroupedBackground))
-        #endif
-        .environmentObject(viewModel)
-        .alert($viewModel.alert)
-        .onAppear {
-            viewModel.connect()
-        }
-        .onReceive(environments.commandClient.$groups) { groups in
-            Task { @MainActor in
-                viewModel.setGroups(groups)
+            .environmentModel(viewModel)
+            .alert($viewModel.alert)
+            .onAppear {
+                viewModel.connect()
+            }
+            .task {
+                for await groups in Perceptions({ environments.commandClient.groups }) {
+                    viewModel.setGroups(groups)
+                }
             }
         }
     }

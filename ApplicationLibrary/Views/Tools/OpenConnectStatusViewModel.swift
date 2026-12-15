@@ -1,6 +1,7 @@
 import Foundation
 import Libbox
 import Library
+import Perception
 import SwiftUI
 
 private enum OpenConnectBridgeError: LocalizedError {
@@ -109,15 +110,16 @@ public struct OpenConnectEndpointData: Identifiable {
 }
 
 @MainActor
+@Perceptible
 public final class OpenConnectStatusViewModel: BaseViewModel {
-    @Published public var endpoints: [OpenConnectEndpointData] = []
-    @Published public var isSubscribed = false
+    public var endpoints: [OpenConnectEndpointData] = []
+    public var isSubscribed = false
 
     private static let minAPIVersionOpenConnect: Int32 = 3
 
-    private var statusSubscription: LibboxOpenConnectStatusSubscription?
+    @PerceptionIgnored private var statusSubscription: LibboxOpenConnectStatusSubscription?
     /// Who owns the subscription while the core is still answering with its handle.
-    private var ownership = SubscriptionOwnership()
+    @PerceptionIgnored private var ownership = SubscriptionOwnership()
 
     public func subscribe() {
         guard !isSubscribed else { return }
