@@ -14,13 +14,17 @@ import PackageDescription
 // change to what these tests compile.
 //
 // `GRDB` here is a stub, deliberately not the real thing: the app project resolves GRDB through
-// SwiftPM, and these tests must run with no network. The stub implements only the surface
-// `Profile.swift` uses, so compiling that file proves its `encode(to:)`/`init(row:)` agree with
-// the `add_subscription_info` migration's column names - the contract that decides whether
-// metadata survives a round trip.
+// SwiftPM. The stub implements only the surface `Profile.swift` uses, so compiling that file proves
+// its `encode(to:)`/`init(row:)` agree with the `add_subscription_info` migration's column names -
+// the contract that decides whether metadata survives a round trip. `Profile.swift` also uses the
+// `@Perceptible` macro, so the real swift-perception package is a dependency of this test package;
+// it is the same package the app project resolves.
 let package = Package(
     name: "HakoSubscriptionUsage",
     platforms: [.macOS(.v13)],
+    dependencies: [
+        .package(url: "https://github.com/pointfreeco/swift-perception", exact: "2.0.12"),
+    ],
     targets: [
         // Stand-ins for the two app symbols the fetch path needs. See the file's own note.
         .target(name: "AppStubs", path: "Sources/AppStubs"),
@@ -35,7 +39,10 @@ let package = Package(
         // `Core`, so only one module re-exports it and the symbols are unambiguous.
         .target(
             name: "ProfileUnderTest",
-            dependencies: ["Core", "GRDB", "Libbox"],
+            dependencies: [
+                "Core", "GRDB", "Libbox",
+                .product(name: "Perception", package: "swift-perception"),
+            ],
             path: "Sources/Profile"
         ),
         .testTarget(name: "CoreTests", dependencies: ["Core"], path: "Tests/CoreTests"),
