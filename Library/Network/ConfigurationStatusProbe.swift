@@ -95,7 +95,7 @@ public enum ConfigurationStatusProbe {
             previewInput = .refused(reason)
         }
         return await BlockingIO.run {
-            let client: LibboxCommandClient
+            let client: Libbox.CommandClient
             do {
                 guard let resolved = try CommandTarget.sessionClient(for: binding) else {
                     // The session moved between capturing the target and asking for its client.
@@ -152,7 +152,7 @@ public enum ConfigurationStatusProbe {
     /// `load(target:)`, which asks the same question as part of the page's one read.
     public static func preview(_ configContent: String) async -> ConfigurationDocumentProbe<ConfigurationPlan> {
         await BlockingIO.run {
-            let client: LibboxCommandClient
+            let client: Libbox.CommandClient
             do {
                 // Pinned to this device's tunnel: the argument is a document stored here, and the
                 // policy is what decides that a local document may only reach the local daemon.
@@ -176,11 +176,11 @@ public enum ConfigurationStatusProbe {
 
     /// One report, read from the session's target as it is when the read starts.
     private static func probeOnCurrentTarget<Value: Decodable & Sendable>(
-        _ call: @escaping @Sendable (LibboxCommandClient) throws -> LibboxStringBox?
+        _ call: @escaping @Sendable (Libbox.CommandClient) throws -> String
     ) async -> ConfigurationDocumentProbe<Value> {
         let binding = CommandTarget.bind()
         return await BlockingIO.run {
-            let client: LibboxCommandClient
+            let client: Libbox.CommandClient
             do {
                 guard let resolved = try CommandTarget.sessionClient(for: binding) else {
                     return .unavailable(String(localized: "the session's target changed while this page was opening"))
@@ -194,14 +194,12 @@ public enum ConfigurationStatusProbe {
     }
 
     private static func probe<Value: Decodable & Sendable>(
-        client: LibboxCommandClient,
-        _ call: @escaping @Sendable (LibboxCommandClient) throws -> LibboxStringBox?
+        client: Libbox.CommandClient,
+        _ call: @escaping @Sendable (Libbox.CommandClient) throws -> String
     ) -> ConfigurationDocumentProbe<Value> {
         do {
-            guard let box = try call(client) else {
-                return .unavailable("the daemon returned no document")
-            }
-            switch try classifyConfigurationDocument(box.value, as: Value.self) {
+            let document = try call(client)
+            switch try classifyConfigurationDocument(document, as: Value.self) {
             case let .document(value):
                 return .document(value)
             case .absent:

@@ -48,7 +48,7 @@ public final class OpenVPNStatusViewModel: BaseViewModel {
 
     private static let minAPIVersionOpenVPN: Int32 = 3
 
-    @PerceptionIgnored private var statusSubscription: LibboxOpenVPNStatusSubscription?
+    @PerceptionIgnored private var statusSubscription: OpenVPNStatusSubscription?
     /// Who owns the subscription while the core is still answering with its handle.
     @PerceptionIgnored private var ownership = SubscriptionOwnership()
 
@@ -60,10 +60,9 @@ public final class OpenVPNStatusViewModel: BaseViewModel {
         let handler = StatusHandler(self)
         Task { [weak self] in
             do {
-                let subscription = try await Task.detached { () -> LibboxOpenVPNStatusSubscription? in
+                let subscription = try await Task.detached { () -> OpenVPNStatusSubscription? in
                     let client = try CommandTarget.standaloneClient()
-                    var apiVersion: Int32 = 0
-                    try client.getAPIVersion(&apiVersion)
+                    let apiVersion = try client.getAPIVersion()
                     guard apiVersion >= Self.minAPIVersionOpenVPN else { return nil }
                     return try client.subscribeOpenVPNStatus(handler)
                 }.value
@@ -113,11 +112,8 @@ public final class OpenVPNStatusViewModel: BaseViewModel {
     ) async -> String? {
         do {
             try await Task.detached {
-                let response = LibboxOpenVPNChallengeResponse()
-                response.username = username
-                response.password = password
-                response.secret = secret
-                try CommandTarget.standaloneClient().submitOpenVPNChallengeResponse(endpointTag, challengeID: challengeID, response: response)
+                let response = OpenVPNChallengeResponse(username: username, password: password, secret: secret)
+                try CommandTarget.standaloneClient().submitOpenVPNChallengeResponse(endpointTag, challengeID, response)
             }.value
             return nil
         } catch {
@@ -125,15 +121,14 @@ public final class OpenVPNStatusViewModel: BaseViewModel {
         }
     }
 
-    private final class StatusHandler: NSObject, LibboxOpenVPNStatusHandlerProtocol, @unchecked Sendable {
+    private final class StatusHandler: OpenVPNStatusHandler, @unchecked Sendable {
         private weak var viewModel: OpenVPNStatusViewModel?
 
         init(_ viewModel: OpenVPNStatusViewModel?) {
             self.viewModel = viewModel
         }
 
-        func onStatusUpdate(_ status: LibboxOpenVPNStatusUpdate?) {
-            guard let status else { return }
+        func onStatusUpdate(_ status: OpenVPNStatusUpdate) {
             let endpoints = Self.convertUpdate(status)
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isSubscribed else { return }
@@ -141,13 +136,13 @@ public final class OpenVPNStatusViewModel: BaseViewModel {
             }
         }
 
-        func onError(_ message: String?) {
+        func onError(_ message: String) {
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isSubscribed else { return }
                 viewModel.isSubscribed = false
                 viewModel.statusSubscription = nil
                 viewModel.endpoints = []
-                guard let message else { return }
+                guard !message.isEmpty else { return }
                 // The same classification the Tailscale stream uses, and for the same reason: the
                 // "service not started" condition is reported as a raw gRPC `invalid argument`, and a
                 // modal for it says the feature is broken when the service is merely between states.
@@ -159,32 +154,24 @@ public final class OpenVPNStatusViewModel: BaseViewModel {
             }
         }
 
-        private static func convertUpdate(_ status: LibboxOpenVPNStatusUpdate) -> [OpenVPNEndpointData] {
-            var endpoints: [OpenVPNEndpointData] = []
-            if let iterator = status.endpoints() {
-                while iterator.hasNext() {
-                    if let endpoint = iterator.next() {
-                        endpoints.append(convertEndpoint(endpoint))
-                    }
-                }
-            }
-            return endpoints
+        private static func convertUpdate(_ status: OpenVPNStatusUpdate) -> [OpenVPNEndpointData] {
+            status.endpoints.map(convertEndpoint)
         }
 
-        private static func convertEndpoint(_ endpoint: LibboxOpenVPNEndpointStatus) -> OpenVPNEndpointData {
+        private static func convertEndpoint(_ endpoint: OpenVPNEndpointStatus) -> OpenVPNEndpointData {
             OpenVPNEndpointData(
                 endpointTag: endpoint.endpointTag,
                 state: endpoint.state,
                 stateText: endpoint.stateText,
-                challenge: endpoint.challenge.map(convertChallenge),
+                challenge: endpoint.hasChallenge ? convertChallenge(endpoint.challenge) : nil,
                 error: endpoint.error,
-                tunnelInfo: endpoint.tunnelInfo.map(convertTunnelInfo)
+                tunnelInfo: endpoint.hasTunnelInfo ? convertTunnelInfo(endpoint.tunnelInfo) : nil
             )
         }
 
-        private static func convertChallenge(_ challenge: LibboxOpenVPNChallenge) -> OpenVPNChallengeData {
+        private static func convertChallenge(_ challenge: OpenVPNChallenge) -> OpenVPNChallengeData {
             OpenVPNChallengeData(
-                id: challenge.id_,
+                id: challenge.id,
                 kind: challenge.kind,
                 username: challenge.username,
                 message: challenge.message,
@@ -196,14 +183,14 @@ public final class OpenVPNStatusViewModel: BaseViewModel {
             )
         }
 
-        private static func convertTunnelInfo(_ info: LibboxOpenVPNTunnelInfo) -> OpenVPNTunnelInfoData {
+        private static func convertTunnelInfo(_ info: OpenVPNTunnelInfo) -> OpenVPNTunnelInfoData {
             OpenVPNTunnelInfoData(
                 server: info.server,
                 network: info.network,
                 cipher: info.cipher,
-                ipv4: info.iPv4()?.toArray() ?? [],
-                ipv6: info.iPv6()?.toArray() ?? [],
-                dns: info.dns()?.toArray() ?? [],
+                ipv4: info.iPv4,
+                ipv6: info.iPv6,
+                dns: info.dns,
                 mtu: info.mtu,
                 connectedSince: info.connectedSince
             )

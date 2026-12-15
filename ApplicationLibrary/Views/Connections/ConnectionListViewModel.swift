@@ -9,18 +9,10 @@ public class ConnectionDataModel {
     public private(set) var filteredConnections: [Connection] = []
     public private(set) var isLoading = true
 
-    private let commandClient: CommandClient
+    private let commandClient: Library.CommandClient
     @PerceptionIgnored private var connectionsByID: [String: Connection] = [:]
-    @PerceptionIgnored private var searchTerms: [ConnectionSearchTerm] = []
 
-    func search(_ text: String) {
-        searchTerms = text.isEmpty ? [] : text.components(separatedBy: " ").map(ConnectionSearchTerm.init)
-        if let connections = commandClient.connections {
-            updateFilteredConnections(connections)
-        }
-    }
-
-    init(commandClient: CommandClient) {
+    init(commandClient: Library.CommandClient) {
         self.commandClient = commandClient
     }
 
@@ -94,12 +86,11 @@ public class ConnectionDataModel {
         finishLoading()
     }
 
-    private func updateFilteredConnections(_ connections: [LibboxConnection]) {
+    private func updateFilteredConnections(_ connections: [Libbox.Connection]) {
         var rows: [Connection] = []
         rows.reserveCapacity(connections.count)
-        for value in connections where value.outboundType != "dns" {
-            guard searchTerms.allSatisfy({ $0.matches(value) }) else { continue }
-            let id = value.id_
+        for value in connections {
+            let id = value.id
             if let row = connectionsByID[id] {
                 row.update(value)
                 rows.append(row)
@@ -119,7 +110,9 @@ public class ConnectionDataModel {
 public class ConnectionListViewModel: BaseViewModel {
     public var searchText = "" {
         didSet {
-            dataModel.search(searchText)
+            guard commandClient.connectionSearch != searchText else { return }
+            commandClient.connectionSearch = searchText
+            commandClient.filterConnectionsNow()
         }
     }
 
@@ -151,7 +144,7 @@ public class ConnectionListViewModel: BaseViewModel {
         }
     }
 
-    public let commandClient = CommandClient([.connections])
+    public let commandClient = Library.CommandClient([.connections])
     public let dataModel: ConnectionDataModel
 
     @PerceptionIgnored private var saveStateFilterTask: Task<Void, Never>?

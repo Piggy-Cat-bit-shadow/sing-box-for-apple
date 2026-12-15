@@ -134,14 +134,14 @@ public struct HakoCrashReportListView: View {
 
         /// Send one crash trigger, then re-read the reports.
         ///
-        /// Both call sites used to be `try? LibboxNewStandaloneCommandClient()?.trigger…()`. The
+        /// Both call sites used to be `try? newStandaloneCommandClient()?.trigger…()`. The
         /// initialiser is Optional, and an optional chain over a nil client **does not throw**: it
         /// skips the call. So "no command channel" and "a crash ran and produced no report" were
         /// the same thing to the reader. The nil answer is now reported, with the key the Logs page
         /// already uses for it; a thrown error keeps the OOM page's `AlertState(action:error:)`
         /// shape, which is what `triggerOOMReport` does.
-        private func trigger(_ action: (LibboxCommandClient) throws -> Void) {
-            guard let client = LibboxNewStandaloneCommandClient() else {
+        private func trigger(_ action: (Libbox.CommandClient) throws -> Void) {
+            guard let client = newStandaloneCommandClient() else {
                 alert = AlertState(errorMessage: String(localized: "Status Channel Unavailable"))
                 return
             }
@@ -171,7 +171,7 @@ public struct HakoCrashReportListView: View {
                         Menu {
                             Menu("Application") {
                                 Button("Go Crash") {
-                                    LibboxTriggerGoPanic()
+                                    triggerGoPanic()
                                 }
                                 Button("Native Crash") {
                                     DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(200)) {

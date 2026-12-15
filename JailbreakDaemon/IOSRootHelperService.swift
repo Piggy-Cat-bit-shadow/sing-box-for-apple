@@ -182,17 +182,20 @@ extension IOSRootHelperService: ShellHelperProtocol {
             ]))
             return
         }
-        let options = LibboxBridgeOptions()
-        options.bridgeName = bridgeName
-        options.mtu = mtu
-        options.inet4Port = inet4Port
-        options.inet6Port = inet6Port
-        options.interface = interfaceName
+        let options = BridgeOptions(
+            bridgeName: bridgeName,
+            mtu: mtu,
+            inet4Port: inet4Port,
+            inet6Port: inet6Port,
+            interface: interfaceName,
+            ruleIndex: 0,
+            routeTable: 0
+        )
         do {
             let (handle, session) = try bridgeSessionManager.create(owner: ObjectIdentifier(currentConnection), options: options)
-            logger.info("createBridgeService: \(session.name()!.value, privacy: .public)")
+            logger.info("createBridgeService: \(session.name(), privacy: .public)")
             let fileHandle = FileHandle(fileDescriptor: session.fileDescriptor(), closeOnDealloc: false)
-            reply(fileHandle, session.name()!.value as NSString, session.inet6Active(), handle as NSString, nil)
+            reply(fileHandle, session.name() as NSString, session.inet6Active(), handle as NSString, nil)
         } catch {
             logger.error("createBridgeService: \(error.localizedDescription, privacy: .public)")
             reply(nil, nil, false, nil, error as NSError)

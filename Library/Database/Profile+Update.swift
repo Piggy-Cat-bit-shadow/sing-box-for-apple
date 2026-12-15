@@ -12,7 +12,7 @@ public extension Profile {
     /// delegates.
     ///
     /// A failed fetch, a non-2xx status, an unreadable body or a body that fails
-    /// `LibboxCheckConfig` all throw before the metadata is committed, so a refresh that did not
+    /// `checkConfig` all throw before the metadata is committed, so a refresh that did not
     /// actually succeed cannot touch what is stored.
     nonisolated func updateRemoteProfile() async throws {
         // The real path supplies the real metadata probe. It is not a default of
@@ -496,13 +496,12 @@ public extension Profile {
     nonisolated static func tunnelStartedAt() async -> Int64? {
         await BlockingIO.run {
             guard let client = try? CommandTarget.standaloneClient(scope: .localTunnel) else { return nil }
-            var value: Int64 = 0
             do {
-                try client.getStartedAt(&value)
+                let value = try client.getStartedAt()
+                return value > 0 ? value : nil
             } catch {
                 return nil
             }
-            return value > 0 ? value : nil
         }
     }
 
@@ -517,16 +516,13 @@ public extension Profile {
                 return .notRunning
             }
             do {
-                // gomobile imports a Go `(T, error)` method as a throwing non-optional, so there
-                // is no "empty response" case to guard: a failed call throws, and a successful one
-                // carries its box.
-                let box = try client.refreshRemoteProviders("", timeoutMilliseconds: 15_000)
-                return .response(box.value)
+                let report = try client.refreshRemoteProviders("", 15_000)
+                return .response(report)
             } catch {
                 // A kernel without the RPC answers with `{"supported":false}` as a successful
                 // document, which `RemoteProviderRefreshParser` classifies as `.unsupported`. This
                 // check only covers a daemon that predates that translation and still returns
-                // gRPC's Unimplemented - whose code does not survive gomobile's error wrapping, so
+                // gRPC's Unimplemented - whose code does not survive the binding's error wrapping, so
                 // it is a fallback rather than the contract.
                 if (error as NSError).code == 12 {
                     return .unsupported
@@ -666,11 +662,7 @@ public extension Profile {
     /// Whether a fetched body is a configuration the kernel can load.
     nonisolated static func validateConfiguration(_ content: String) async throws {
         try await BlockingIO.run {
-            var error: NSError?
-            LibboxCheckConfig(content, &error)
-            if let error {
-                throw error
-            }
+            try checkConfig(content)
         }
     }
 

@@ -24,7 +24,7 @@ import PackageDescription
 // What is deliberately not here:
 //
 //   * `HangWatchdog` itself, which reads `P_TRACED`, Mach thread info and the run loop, and calls
-//     `LibboxGoroutineDump()`. What can be wrong about *how expensive* a report may be is the
+//     `goroutineDump()`. What can be wrong about *how expensive* a report may be is the
 //     policy, and that is here.
 //   * `LogStore`, which is an `ObservableObject` and needs Combine. Its decision - what is retained,
 //     and what a batch contains - is `LogHistory`, and that is here.

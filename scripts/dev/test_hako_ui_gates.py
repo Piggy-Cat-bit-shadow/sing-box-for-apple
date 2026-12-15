@@ -401,7 +401,7 @@ def run(root: str) -> list[str]:
             )
     ran.append("broken localized URL is caught")
 
-    # 15. F-13's silent path. The crash menu used to be `try? LibboxNewStandaloneCommandClient()?…`,
+    # 15. F-13's silent path. The crash menu used to be `try? newStandaloneCommandClient()?…`,
     #     and an optional chain over a nil client does not throw - it skips the call. The gate for
     #     that shape is a source scan, so the original line is put back in a scratch tree and the
     #     gate is required to report it.
@@ -409,7 +409,7 @@ def run(root: str) -> list[str]:
     optional_chained = mutate(
         crash_page,
         "trigger { try $0.triggerGoCrash() }",
-        "try? LibboxNewStandaloneCommandClient()?.triggerGoCrash()",
+        "try? newStandaloneCommandClient()?.triggerGoCrash()",
         "the optional-chained crash trigger",
     )
     tree = scratch_tree({

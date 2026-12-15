@@ -145,7 +145,7 @@ public class ExtensionProfile {
                     return
                 }
             #endif
-            LibboxPromoteOOMDraft()
+            promoteOOMDraft()
         }
     }
 
@@ -759,7 +759,7 @@ public class ExtensionProfile {
                 // The force-unwrap this replaces is removed on purpose: `stop()` runs on the path a
                 // user takes to get *out* of a broken tunnel, and a nil command client there was a
                 // trap that killed the app before `stopVPNTunnel()` could be reached.
-                guard let client = LibboxNewStandaloneCommandClient() else {
+                guard let client = newStandaloneCommandClient() else {
                     logger.debug("serviceClose: no standalone command client")
                     return
                 }
@@ -958,7 +958,7 @@ public class ExtensionProfile {
             if isNativeReleaseVariant {
                 return true
             }
-            if ProcessInfo.processInfo.arguments.contains("-JiejieNativeTun") {
+            if Foundation.ProcessInfo.processInfo.arguments.contains("-JiejieNativeTun") {
                 return true
             }
             return Bundle.main.object(forInfoDictionaryKey: "JiejieNativeTunService") as? Bool == true

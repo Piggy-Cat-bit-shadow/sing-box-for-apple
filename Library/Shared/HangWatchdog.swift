@@ -34,7 +34,7 @@ public final class HangWatchdog: @unchecked Sendable {
             return HangCapturePolicy.resolve(
                 isDebugBuild: true,
                 captureRequested: HangCapturePolicy.isCaptureRequested(
-                    environment: ProcessInfo.processInfo.environment,
+                    environment: Foundation.ProcessInfo.processInfo.environment,
                     defaultsFlag: UserDefaults.standard.bool(forKey: HangCapturePolicy.captureRequestDefaultsKey)
                 )
             )
@@ -381,9 +381,9 @@ public final class HangWatchdog: @unchecked Sendable {
                 startIsKnown: snapshot.startIsKnown,
                 thresholdSeconds: Self.policy.reportThreshold, pollIntervalSeconds: Self.tickInterval,
                 sampleIntervalSeconds: Self.sampleInterval, stackSnapshotOffsetsSeconds: Self.snapshotOffsets,
-                operatingSystem: ProcessInfo.processInfo.operatingSystemVersionString,
-                hardwareModel: Self.hardwareModel, processorCount: ProcessInfo.processInfo.activeProcessorCount,
-                physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory
+                operatingSystem: Foundation.ProcessInfo.processInfo.operatingSystemVersionString,
+                hardwareModel: Self.hardwareModel, processorCount: Foundation.ProcessInfo.processInfo.activeProcessorCount,
+                physicalMemoryBytes: Foundation.ProcessInfo.processInfo.physicalMemory
             )
         )
         appendSample(
@@ -430,7 +430,7 @@ public final class HangWatchdog: @unchecked Sendable {
             }
         }
         let thermalState: String
-        switch ProcessInfo.processInfo.thermalState {
+        switch Foundation.ProcessInfo.processInfo.thermalState {
         case .nominal: thermalState = "nominal"
         case .fair: thermalState = "fair"
         case .serious: thermalState = "serious"
@@ -440,7 +440,7 @@ public final class HangWatchdog: @unchecked Sendable {
         #if os(tvOS)
             let lowPowerMode: Bool? = nil
         #else
-            let lowPowerMode: Bool? = ProcessInfo.processInfo.isLowPowerModeEnabled
+            let lowPowerMode: Bool? = Foundation.ProcessInfo.processInfo.isLowPowerModeEnabled
         #endif
         report.diagnostics.samples.append(HangReport.Sample(
             event: event, elapsedSeconds: duration, mainThreadCPUSeconds: cpuSeconds, mainThreadCPUPercent: cpuPercent,
@@ -649,7 +649,7 @@ public final class HangWatchdog: @unchecked Sendable {
         }
         let result = GoroutineDumpResult()
         pendingGoDump = result
-        let thread = Thread { result.set(LibboxGoroutineDump()) }
+        let thread = Thread { result.set(Libbox.goroutineDump()) }
         thread.name = "io.nekohasekai.sing-box.hang-goroutine-dump"
         thread.qualityOfService = .userInitiated
         thread.start()

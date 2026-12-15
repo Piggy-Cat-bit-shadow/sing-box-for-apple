@@ -4,91 +4,34 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 public extension Profile {
-    func toContent() throws -> LibboxProfileContent {
-        let content = LibboxProfileContent()
-        content.name = name
-        switch type {
-        case .local, .icloud:
-            content.type = LibboxProfileTypeLocal
-        case .remote:
-            content.type = LibboxProfileTypeRemote
-        }
-        content.config = try read()
-        if type == .remote {
-            content.remotePath = remoteURL!
-        }
-        if type == .remote {
-            content.autoUpdate = autoUpdate
-            content.autoUpdateInterval = autoUpdateInterval
-            if let lastUpdated {
-                content.lastUpdated = Int64(lastUpdated.timeIntervalSince1970 * 1000)
-            }
-        }
-        return content
+    func toContent() throws -> ProfileContent {
+        try makeContent(config: read())
+    }
+
+    private func makeContent(config: String) -> ProfileContent {
+        let isRemote = type == .remote
+        return ProfileContent(
+            name: name,
+            type: isRemote ? ProfileTypeRemote : ProfileTypeLocal,
+            config: config,
+            remotePath: isRemote ? remoteURL! : "",
+            autoUpdate: isRemote && autoUpdate,
+            autoUpdateInterval: isRemote ? autoUpdateInterval : 0,
+            lastUpdated: isRemote ? lastUpdated.map { Int64($0.timeIntervalSince1970 * 1000) } ?? 0 : 0
+        )
     }
 
     func encodedContentDataAsync() async throws -> Data {
-        let name = name
-        let type = type
-        let remoteURL = remoteURL
-        let autoUpdate = autoUpdate
-        let autoUpdateInterval = autoUpdateInterval
-        let lastUpdated = lastUpdated
-
-        let config = try await readAsync()
-        return try await BlockingIO.run {
-            let content = LibboxProfileContent()
-            content.name = name
-            switch type {
-            case .local, .icloud:
-                content.type = LibboxProfileTypeLocal
-            case .remote:
-                content.type = LibboxProfileTypeRemote
-            }
-            content.config = config
-            if type == .remote {
-                content.remotePath = remoteURL!
-                content.autoUpdate = autoUpdate
-                content.autoUpdateInterval = autoUpdateInterval
-                if let lastUpdated {
-                    content.lastUpdated = Int64(lastUpdated.timeIntervalSince1970 * 1000)
-                }
-            }
-            guard let encoded = content.encode() else {
-                throw NSError(domain: "Profile", code: -1, userInfo: [NSLocalizedDescriptionKey: "Failed to encode profile"])
-            }
-            return encoded
+        let content = try await makeContent(config: readAsync())
+        return await BlockingIO.run {
+            encodeProfileContent(content)
         }
     }
 
     func generateShareFileAsync() async throws -> URL {
-        let name = name
-        let type = type
-        let remoteURL = remoteURL
-        let autoUpdate = autoUpdate
-        let autoUpdateInterval = autoUpdateInterval
-        let lastUpdated = lastUpdated
-
-        let config = try await readAsync()
+        let content = try await makeContent(config: readAsync())
         return try await BlockingIO.run {
-            let content = LibboxProfileContent()
-            content.name = name
-            switch type {
-            case .local, .icloud:
-                content.type = LibboxProfileTypeLocal
-            case .remote:
-                content.type = LibboxProfileTypeRemote
-            }
-            content.config = config
-            if type == .remote {
-                content.remotePath = remoteURL!
-                content.autoUpdate = autoUpdate
-                content.autoUpdateInterval = autoUpdateInterval
-                if let lastUpdated {
-                    content.lastUpdated = Int64(lastUpdated.timeIntervalSince1970 * 1000)
-                }
-            }
-            return try content.generateShareFile()
+            try content.generateShareFile()
         }
     }
 
@@ -118,14 +61,9 @@ extension Profile: Transferable {
     }
 }
 
-public extension LibboxProfileContent {
-    static func from(_ data: Data) throws -> LibboxProfileContent {
-        var error: NSError?
-        let content = LibboxDecodeProfileContent(data, &error)
-        if let error {
-            throw error
-        }
-        return content!
+public extension ProfileContent {
+    static func from(_ data: Data) throws -> ProfileContent {
+        try decodeProfileContent(data)
     }
 
     @discardableResult
@@ -167,7 +105,7 @@ public extension LibboxProfileContent {
         let shareDirectory = FilePath.cacheDirectory.appendingPathComponent("share", isDirectory: true)
         try FileManager.default.createDirectory(at: shareDirectory, withIntermediateDirectories: true)
         let shareFile = shareDirectory.appendingPathComponent("\(name).bpf")
-        try encode()!.write(to: shareFile)
+        try encodeProfileContent(self).write(to: shareFile)
         return shareFile
     }
 }
@@ -184,8 +122,8 @@ public extension String {
 
 @available(iOS 16.0, macOS 13.0, *)
 public struct TypedProfile: Transferable, Codable {
-    public let content: LibboxProfileContent
-    public init(_ content: LibboxProfileContent) {
+    public let content: ProfileContent
+    public init(_ content: ProfileContent) {
         self.content = content
     }
 
@@ -205,7 +143,7 @@ public struct TypedProfile: Transferable, Codable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
-        try container.encode(content.encode()!)
+        try container.encode(encodeProfileContent(content))
     }
 }
 
@@ -225,11 +163,8 @@ public extension UTType {
         public let data: Data
         public let filename: String
 
-        public init(content: LibboxProfileContent) throws {
-            guard let encoded = content.encode() else {
-                throw NSError(domain: "ProfileExportDocument", code: -1, userInfo: [NSLocalizedDescriptionKey: "Failed to encode profile"])
-            }
-            data = encoded
+        public init(content: ProfileContent) {
+            data = encodeProfileContent(content)
             filename = "\(content.name).bpf"
         }
 

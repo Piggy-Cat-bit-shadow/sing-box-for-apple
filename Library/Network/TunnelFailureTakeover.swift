@@ -5,7 +5,7 @@ import Foundation
 /// # What reports, and why the platform still needs a rule
 ///
 /// The core reports the first unexpected exit of a TUN stack through
-/// `LibboxTunFailureGenerationReporterProtocol.ReportTunFailure`. The Go side already guarantees
+/// `TunFailureGenerationReporter.reportTunFailure`. The Go side already guarantees
 /// that a report belongs to the currently published tunnel generation and that one generation
 /// produces at most one report (`tunnelGeneration.claim`). What the Go side cannot see is the
 /// platform's own lifecycle:
@@ -35,7 +35,7 @@ import Foundation
 ///     reinstalled the TUN. That is also what resets "already reported": a live reload
 ///     (`unchanged`/`applied_live`) keeps the same TUN and must not hand out a second report.
 ///   * `coreGeneration` - the libbox tunnel generation the current service runs. The provider
-///     adopts it from `CommandServer.CurrentTunnelGeneration` right after the reinstall, and a
+///     adopts it from `CommandServer.currentTunnelGeneration` right after the reinstall, and a
 ///     core report carrying any other number is dropped before it can consume the entitlement.
 ///   * `platformGeneration` - allocated for each PacketFlow bridge and retired by every stop. The
 ///     Go layer filters stale tunnel generations itself, but a platform bridge is invisible to it,

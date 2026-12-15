@@ -109,7 +109,7 @@ public enum ExtensionApplyOutcome: Equatable, Sendable {
 ///
 /// The version is the ENVELOPE's version (`daemon.ServiceChangeOutcomeVersion`), not the report's:
 /// `report` is the kernel's own JSON and grows additively.
-public struct LibboxApplyOutcomeDocument: Decodable, Equatable, Sendable {
+public struct ApplyOutcomeDocument: Decodable, Equatable, Sendable {
     public var version: Int?
     public var ok: Bool?
     public var error: String?
@@ -152,11 +152,11 @@ public struct LibboxApplyOutcomeDocument: Decodable, Equatable, Sendable {
     }
 
     /// Decodes the bridge's answer, or nil when it is not a document this build understands.
-    public static func decode(_ json: String?) -> LibboxApplyOutcomeDocument? {
+    public static func decode(_ json: String?) -> ApplyOutcomeDocument? {
         guard let json, !json.isEmpty, let data = json.data(using: .utf8) else {
             return nil
         }
-        return try? JSONDecoder().decode(LibboxApplyOutcomeDocument.self, from: data)
+        return try? JSONDecoder().decode(ApplyOutcomeDocument.self, from: data)
     }
 
     /// The status as the receipt's vocabulary, or nil when it is not one this build knows.

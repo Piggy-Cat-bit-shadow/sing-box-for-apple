@@ -11,7 +11,7 @@ import os
 /// NetworkExtension for the descriptor and hands it over, and the Go stack does its own I/O. That
 /// is the fast path and it stays the first choice. But a NetworkExtension is not guaranteed to
 /// expose that descriptor: the private `socket.fileDescriptor` key can be absent from a build or
-/// a platform version, and `LibboxGetTunnelFileDescriptor`'s scan can come up empty. Until this
+/// a platform version, and `getTunnelFileDescriptor()`'s scan can come up empty. Until this
 /// class existed, both probes failing was terminal ("Missing file descriptor") and the tunnel
 /// could not start in exactly the configuration the fallback was designed for.
 ///

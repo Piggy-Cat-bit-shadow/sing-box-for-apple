@@ -16,7 +16,7 @@ public enum Variant {
         public static let applicationName = "SFT"
     #endif
 
-    public static let isBeta = LibboxVersion().contains("-")
+    public static let isBeta = version().contains("-")
 
     #if DEBUG
         public static let inDebug = true
@@ -51,7 +51,7 @@ public enum Variant {
         public static var debugNoIOS18 = false
     #endif
 
-    public static let screenshotMode = ProcessInfo.processInfo.arguments.contains("-FASTLANE_SNAPSHOT")
+    public static let screenshotMode = Foundation.ProcessInfo.processInfo.arguments.contains("-FASTLANE_SNAPSHOT")
 
     /// The per-case state a UI test asked for, or `nil` when no test asked for one.
     ///
@@ -76,10 +76,10 @@ public enum Variant {
     /// The state arrives in `launchEnvironment`, which is the channel `launch(state:)` already
     /// writes; a name that is absent by default needs no sentinel value.
     public static var uiTestFixtureState: String? {
-        guard ProcessInfo.processInfo.arguments.contains("-ui_testing") else {
+        guard Foundation.ProcessInfo.processInfo.arguments.contains("-ui_testing") else {
             return nil
         }
-        guard let state = ProcessInfo.processInfo.environment["SCREENSHOT_STATE"], !state.isEmpty else {
+        guard let state = Foundation.ProcessInfo.processInfo.environment["SCREENSHOT_STATE"], !state.isEmpty else {
             return nil
         }
         return state

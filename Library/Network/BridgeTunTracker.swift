@@ -6,16 +6,15 @@
     private let logger = Logger(category: "BridgeSessionManager")
 
     public final class BridgeSessionManager {
-        private var sessionsByHandle: [String: any LibboxBridgeSessionProtocol] = [:]
+        private var sessionsByHandle: [String: BridgeSessionRef] = [:]
         private var handlesByOwner: [ObjectIdentifier: Set<String>] = [:]
         private let access = NSLock()
 
         public init() {}
 
-        public func create(owner: ObjectIdentifier, options: LibboxBridgeOptions) throws -> (String, any LibboxBridgeSessionProtocol) {
-            var error: NSError?
-            guard let session = LibboxNewBridgeService(options, &error) else {
-                throw error ?? NSError(domain: "BridgeSessionManager", code: -1, userInfo: [
+        public func create(owner: ObjectIdentifier, options: BridgeOptions) throws -> (String, BridgeSessionRef) {
+            guard let session = try newBridgeService(options) else {
+                throw NSError(domain: "BridgeSessionManager", code: -1, userInfo: [
                     NSLocalizedDescriptionKey: "create bridge service failed",
                 ])
             }
@@ -27,7 +26,7 @@
             return (handle, session)
         }
 
-        public func session(handle: String) -> (any LibboxBridgeSessionProtocol)? {
+        public func session(handle: String) -> BridgeSessionRef? {
             access.lock()
             defer { access.unlock() }
             return sessionsByHandle[handle]
@@ -49,7 +48,7 @@
             let sessions = handles.compactMap { sessionsByHandle.removeValue(forKey: $0) }
             access.unlock()
             for session in sessions {
-                logger.info("closing bridge \(session.name()!.value, privacy: .public)")
+                logger.info("closing bridge \(session.name(), privacy: .public)")
                 try? session.close()
             }
         }

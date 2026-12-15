@@ -16,7 +16,7 @@ public final class STUNTestViewModel: BaseViewModel, OutboundSelectable {
     public var isRunning = false
     public var selectedOutbound: String = ""
 
-    public var server: String = LibboxSTUNDefaultServer {
+    public var server: String = STUNDefaultServer {
         didSet {
             guard !isLoadingPreferences else { return }
             saveServerTask?.cancel()
@@ -30,8 +30,8 @@ public final class STUNTestViewModel: BaseViewModel, OutboundSelectable {
 
     @PerceptionIgnored private var isLoadingPreferences = false
     @PerceptionIgnored private var saveServerTask: Task<Void, Never>?
-    @PerceptionIgnored private var standaloneTest: LibboxSTUNTest?
-    @PerceptionIgnored private var stunSession: LibboxSTUNTestSession?
+    @PerceptionIgnored private var standaloneTest: STUNTest?
+    @PerceptionIgnored private var stunSession: STUNTestSession?
     @PerceptionIgnored private var runningTask: Task<Void, Never>?
     /// Who owns the test while the core is still answering with its session handle.
     @PerceptionIgnored private var ownership = SubscriptionOwnership()
@@ -63,17 +63,17 @@ public final class STUNTestViewModel: BaseViewModel, OutboundSelectable {
             Task { [weak self] in
                 do {
                     let session = try await Task.detached {
-                        try CommandTarget.standaloneClient().startSTUNTest(server, outboundTag: outboundTag, handler: handler)
+                        try CommandTarget.standaloneClient().startSTUNTest(server, outboundTag, handler)
                     }.value
                     guard let self else {
-                        try? session.close()
+                        try? session?.close()
                         return
                     }
                     guard self.ownership.isCurrent(token) else {
                         // Cancelled while the core was creating the session. See
                         // `SubscriptionOwnership`: without this the test keeps running with nothing
                         // holding a handle to stop it.
-                        try? session.close()
+                        try? session?.close()
                         return
                     }
                     self.stunSession = session
@@ -86,7 +86,7 @@ public final class STUNTestViewModel: BaseViewModel, OutboundSelectable {
         } else {
             // Removed force-unwrap: a nil test object is an error to report, not a trap on the path a
             // reader takes when they are not connected.
-            guard let test = LibboxNewSTUNTest() else {
+            guard let test = newSTUNTest() else {
                 isRunning = false
                 alert = AlertState(errorMessage: "The STUN test could not be created")
                 return
@@ -96,7 +96,7 @@ public final class STUNTestViewModel: BaseViewModel, OutboundSelectable {
             // Synchronous FFI that opens sockets; it used to run on the main actor. See the same
             // change in `NetworkQualityViewModel.startTest`.
             Task.detached(priority: .userInitiated) {
-                test.start(server, handler: handler)
+                test.start(server, handler)
             }
         }
     }
@@ -112,15 +112,14 @@ public final class STUNTestViewModel: BaseViewModel, OutboundSelectable {
         isRunning = false
     }
 
-    private final class TestHandler: NSObject, LibboxSTUNTestHandlerProtocol, @unchecked Sendable {
+    private final class TestHandler: STUNTestHandler, @unchecked Sendable {
         private weak var viewModel: STUNTestViewModel?
 
         init(_ viewModel: STUNTestViewModel?) {
             self.viewModel = viewModel
         }
 
-        func onProgress(_ progress: LibboxSTUNTestProgress?) {
-            guard let progress else { return }
+        func onProgress(_ progress: STUNTestProgress) {
             let phase = progress.phase
             let externalAddr = progress.externalAddr
             let latencyMs = progress.latencyMs
@@ -140,8 +139,7 @@ public final class STUNTestViewModel: BaseViewModel, OutboundSelectable {
             }
         }
 
-        func onResult(_ result: LibboxSTUNTestResult?) {
-            guard let result else { return }
+        func onResult(_ result: STUNTestResult) {
             let externalAddr = result.externalAddr
             let latencyMs = result.latencyMs
             let natMapping = result.natMapping
@@ -149,7 +147,7 @@ public final class STUNTestViewModel: BaseViewModel, OutboundSelectable {
             let natTypeSupported = result.natTypeSupported
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isRunning else { return }
-                viewModel.phase = LibboxSTUNPhaseDone
+                viewModel.phase = STUNPhaseDone
                 viewModel.externalAddr = externalAddr
                 viewModel.latencyMs = latencyMs
                 viewModel.natMapping = natMapping
@@ -162,14 +160,14 @@ public final class STUNTestViewModel: BaseViewModel, OutboundSelectable {
             }
         }
 
-        func onError(_ message: String?) {
+        func onError(_ message: String) {
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isRunning else { return }
                 viewModel.isRunning = false
                 viewModel.stunSession = nil
                 viewModel.runningTask = nil
                 viewModel.standaloneTest = nil
-                if let message {
+                if !message.isEmpty {
                     viewModel.alert = AlertState(errorMessage: message)
                 }
             }

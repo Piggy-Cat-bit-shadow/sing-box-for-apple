@@ -38,7 +38,7 @@ public struct RemoteProviderRefreshResponse: Equatable, Sendable {
     /// False when the kernel answered "this RPC does not exist here".
     ///
     /// The Go side translates gRPC's Unimplemented into a successful document carrying
-    /// `"supported": false`, because a gomobile call that returns an error loses its value in the
+    /// `"supported": false`, because a binding call that throws loses its value in the
     /// generated bridge. A client that only inspected the error therefore never saw the capability
     /// gap; a client that only inspects `results` would read it as "no providers", which is a
     /// different and wrong fact.

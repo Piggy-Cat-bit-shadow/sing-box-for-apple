@@ -5,7 +5,7 @@ import Library
 import MacLibrary
 
 class StandaloneApplicationDelegate: ApplicationDelegate {
-    func applicationWillFinishLaunching(_: Notification) {
+    func applicationWillFinishLaunching(_: Foundation.Notification) {
         #if JIEJIE_NATIVE_TUN
             // The certificate-free native-TUN release product. There is no System
             // Extension and no RootHelper to install, and `useSystemExtension` must stay
@@ -17,7 +17,7 @@ class StandaloneApplicationDelegate: ApplicationDelegate {
             // the user asks for a tunnel. Launching the app must not create a VPN profile.
         #else
             Variant.useSystemExtension = true
-            LibboxSetXPCDialer(CommandXPCDialer.shared)
+            setXPCDialer(CommandXPCDialer.shared)
             Task {
                 await setupSystemExtension()
                 await HelperServiceManager.updateRootHelperIfNeeded()

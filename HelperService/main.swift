@@ -2,26 +2,23 @@ import Foundation
 import Libbox
 import Library
 
-LibboxPrepareCrashSignalHandlers()
+prepareCrashSignalHandlers()
 NativeCrashReporter.installForCurrentProcess(
     basePath: URL(fileURLWithPath: WorkingDirectoryManager.helperNativeCrashBasePath, isDirectory: true)
 )
-LibboxReinstallCrashSignalHandlers()
+reinstallCrashSignalHandlers()
 
 let pendingCrashLogs = RootHelperService.readCrashLogFiles()
 
-let setupOptions = LibboxSetupOptions()
-setupOptions.basePath = WorkingDirectoryManager.helperBasePath
-setupOptions.workingPath = WorkingDirectoryManager.helperWorkingDirectoryPath
-setupOptions.tempPath = WorkingDirectoryManager.helperTempDirectoryPath
-setupOptions.crashReportSource = "RootHelper"
-setupOptions.appVersion = Bundle.application.versionNumber
-setupOptions.appMarketingVersion = Bundle.application.version
-setupOptions.platformMetadata = PlatformMetadata.json()
-var setupError: NSError?
-LibboxSetup(setupOptions, &setupError)
-if let setupError {
-    NSLog("setup service error: \(setupError.localizedDescription)")
+do {
+    try setup(SetupOptions(
+        basePath: WorkingDirectoryManager.helperBasePath,
+        workingPath: WorkingDirectoryManager.helperWorkingDirectoryPath,
+        tempPath: WorkingDirectoryManager.helperTempDirectoryPath,
+        crashReportSource: "RootHelper"
+    ))
+} catch {
+    NSLog("setup service error: \(error.localizedDescription)")
 }
 
 let service = RootHelperService()

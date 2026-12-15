@@ -25,9 +25,9 @@ public struct RemoteProfileResponse: Equatable, Sendable {
 ///
 /// The body comes from `URLSession`, whose `HTTPURLResponse` can report the final response's
 /// headers. The client's existing `HTTPClient.getString(...)` uses Libbox, whose
-/// `LibboxHTTPResponse` protocol exposes only `getContent`, `writeTo` and `writeToWithProgress` -
+/// `HTTPResponseRef` exposes only `getContent`, `writeTo` and `writeToWithProgress` -
 /// there is no header accessor on either side of the Go binding - so it cannot serve this need
-/// without extending the Go kernel's HTTP API and rebuilding the xcframework.
+/// without extending the Go kernel's HTTP API and rebuilding the Libbox binding.
 ///
 /// Only the remote-profile refresh uses this path. Every other caller of
 /// `HTTPClient.getString(...)` keeps using Libbox exactly as before.

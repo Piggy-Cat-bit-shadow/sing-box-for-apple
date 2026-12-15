@@ -6,10 +6,10 @@ import Perception
 @Perceptible
 public final class Connection: Identifiable {
     public nonisolated let id: String
-    private(set) var value: LibboxConnection?
+    private(set) var value: Libbox.Connection?
 
     /// Display values supplied by the screenshot fixture. A real row has `value` and no fixture;
-    /// the fixture exists because a Go-backed `LibboxConnection` cannot be constructed off-device.
+    /// the fixture exists because a Go-backed `Libbox.Connection` cannot be constructed off-device.
     private struct Fixture: Sendable {
         let inbound: String
         let inboundType: String
@@ -36,7 +36,7 @@ public final class Connection: Identifiable {
 
     private let fixture: Fixture?
 
-    init(id: String, value: LibboxConnection) {
+    init(id: String, value: Libbox.Connection) {
         self.id = id
         self.value = value
         fixture = nil
@@ -93,7 +93,7 @@ public final class Connection: Identifiable {
         )
     }
 
-    func update(_ value: LibboxConnection) {
+    func update(_ value: Libbox.Connection) {
         guard let previous = self.value else {
             self.value = value
             return
@@ -116,7 +116,7 @@ public final class Connection: Identifiable {
     var source: String { fixture?.source ?? value?.source ?? "" }
     var destination: String { fixture?.destination ?? value?.destination ?? "" }
     var domain: String { fixture?.domain ?? value?.domain ?? "" }
-    var displayDestination: String { fixture?.displayDestination ?? value?.displayDestination() ?? "" }
+    var displayDestination: String { fixture?.displayDestination ?? value?.displayDestination ?? "" }
     var protocolName: String { fixture?.protocolName ?? value?.protocol ?? "" }
     var user: String { fixture?.user ?? value?.user ?? "" }
     var fromOutbound: String { fixture?.fromOutbound ?? value?.fromOutbound ?? "" }
@@ -129,50 +129,15 @@ public final class Connection: Identifiable {
     var rule: String { fixture?.rule ?? value?.rule ?? "" }
     var outbound: String { fixture?.outbound ?? value?.outbound ?? "" }
     var outboundType: String { fixture?.outboundType ?? value?.outboundType ?? "" }
-    var chain: [String] { fixture?.chain ?? value?.chain()?.toArray() ?? [] }
+    var chain: [String] { fixture?.chain ?? value?.chain ?? [] }
 }
 
-extension LibboxConnection {
+extension Libbox.Connection {
     var createdDate: Date {
         Date(timeIntervalSince1970: Double(createdAt) / 1000)
     }
 
     var closedDate: Date? {
         closedAt > 0 ? Date(timeIntervalSince1970: Double(closedAt) / 1000) : nil
-    }
-}
-
-struct ConnectionSearchTerm {
-    private let field: String?
-    private let value: String
-
-    init(_ term: String) {
-        let parts = term.components(separatedBy: ":")
-        if parts.count == 2 {
-            field = parts[0]
-            value = parts[1]
-        } else {
-            field = nil
-            value = term
-        }
-    }
-
-    func matches(_ connection: LibboxConnection) -> Bool {
-        switch field {
-        case "network":
-            return connection.network == value
-        case "inbound":
-            return connection.inbound.contains(value)
-        case "inbound.type":
-            return connection.inboundType == value
-        case "source":
-            return connection.source.contains(value)
-        case "destination":
-            return connection.destination.contains(value)
-        case nil:
-            return connection.destination.contains(value) || connection.domain.contains(value)
-        default:
-            return false
-        }
     }
 }

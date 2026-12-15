@@ -78,7 +78,7 @@ public final class TailscaleStatusViewModel: BaseViewModel {
 
     @PerceptionIgnored public weak var peerStore: TailscaleSSHPeerStore?
     @PerceptionIgnored public weak var environments: ExtensionEnvironments?
-    @PerceptionIgnored private var statusSubscription: LibboxTailscaleStatusSubscription?
+    @PerceptionIgnored private var statusSubscription: TailscaleStatusSubscription?
     /// Who owns the subscription while the core is still answering with its handle.
     @PerceptionIgnored private var ownership = SubscriptionOwnership()
 
@@ -95,14 +95,14 @@ public final class TailscaleStatusViewModel: BaseViewModel {
                 }.value
                 guard let self else {
                     // The page is gone; the handle was created for nobody.
-                    try? subscription.close()
+                    try? subscription?.close()
                     return
                 }
                 guard self.ownership.isCurrent(token) else {
                     // `cancel()` ran while the core was producing this handle. Adopting it now would
                     // leave a live stream nothing can close, which is how every visit to the tools
                     // page used to leave one behind.
-                    try? subscription.close()
+                    try? subscription?.close()
                     return
                 }
                 self.statusSubscription = subscription
@@ -142,7 +142,7 @@ public final class TailscaleStatusViewModel: BaseViewModel {
     public func setExitNode(endpointTag: String, stableID: String) async {
         do {
             try await Task.detached {
-                try CommandTarget.standaloneClient().setTailscaleExitNode(endpointTag, stableID: stableID)
+                try CommandTarget.standaloneClient().setTailscaleExitNode(endpointTag, stableID)
             }.value
         } catch {
             alert = AlertState(action: "set exit node", error: error)
@@ -187,15 +187,14 @@ public final class TailscaleStatusViewModel: BaseViewModel {
         }
     }
 
-    private final class StatusHandler: NSObject, LibboxTailscaleStatusHandlerProtocol, @unchecked Sendable {
+    private final class StatusHandler: TailscaleStatusHandler, @unchecked Sendable {
         private weak var viewModel: TailscaleStatusViewModel?
 
         init(_ viewModel: TailscaleStatusViewModel?) {
             self.viewModel = viewModel
         }
 
-        func onStatusUpdate(_ status: LibboxTailscaleStatusUpdate?) {
-            guard let status else { return }
+        func onStatusUpdate(_ status: TailscaleStatusUpdate) {
             let endpoints = Self.convertUpdate(status)
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isSubscribed else { return }
@@ -205,7 +204,7 @@ public final class TailscaleStatusViewModel: BaseViewModel {
             }
         }
 
-        func onError(_ message: String?) {
+        func onError(_ message: String) {
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isSubscribed else { return }
                 viewModel.isSubscribed = false
@@ -214,7 +213,7 @@ public final class TailscaleStatusViewModel: BaseViewModel {
                 viewModel.peerStore?.sshPeers = []
                 viewModel.peerStore?.quickConnectPeerIDs = []
                 viewModel.setUnreadCount(0)
-                guard let message else { return }
+                guard !message.isEmpty else { return }
                 // # Why this is classified rather than shown
                 //
                 // The kernel reports "the service is not started" as `os.ErrInvalid`, which reaches
@@ -231,28 +230,12 @@ public final class TailscaleStatusViewModel: BaseViewModel {
             }
         }
 
-        private static func convertUpdate(_ status: LibboxTailscaleStatusUpdate) -> [TailscaleEndpointData] {
-            var endpoints: [TailscaleEndpointData] = []
-            if let iterator = status.endpoints() {
-                while iterator.hasNext() {
-                    if let endpoint = iterator.next() {
-                        endpoints.append(convertEndpoint(endpoint))
-                    }
-                }
-            }
-            return endpoints
+        private static func convertUpdate(_ status: TailscaleStatusUpdate) -> [TailscaleEndpointData] {
+            status.endpoints.map(convertEndpoint)
         }
 
-        private static func convertEndpoint(_ endpoint: LibboxTailscaleEndpointStatus) -> TailscaleEndpointData {
-            var userGroups: [TailscaleUserGroupData] = []
-            if let groupIterator = endpoint.userGroups() {
-                while groupIterator.hasNext() {
-                    if let group = groupIterator.next() {
-                        userGroups.append(convertUserGroup(group))
-                    }
-                }
-            }
-            return TailscaleEndpointData(
+        private static func convertEndpoint(_ endpoint: TailscaleEndpointStatus) -> TailscaleEndpointData {
+            TailscaleEndpointData(
                 id: endpoint.endpointTag,
                 endpointTag: endpoint.endpointTag,
                 backendState: endpoint.backendState,
@@ -260,9 +243,9 @@ public final class TailscaleStatusViewModel: BaseViewModel {
                 authURL: endpoint.authURL,
                 networkName: endpoint.networkName,
                 magicDNSSuffix: endpoint.magicDNSSuffix,
-                selfPeer: endpoint.self_ != nil ? convertPeer(endpoint.self_!) : nil,
-                exitNode: endpoint.exitNode != nil ? convertPeer(endpoint.exitNode!) : nil,
-                userGroups: userGroups,
+                selfPeer: endpoint.hasLocalPeer ? convertPeer(endpoint.localPeer) : nil,
+                exitNode: endpoint.hasExitNode ? convertPeer(endpoint.exitNode) : nil,
+                userGroups: endpoint.userGroups.map(convertUserGroup),
                 keyAuth: endpoint.keyAuth,
                 canShareFiles: endpoint.canShareFiles,
                 waitingFileCount: endpoint.waitingFileCount,
@@ -271,45 +254,25 @@ public final class TailscaleStatusViewModel: BaseViewModel {
             )
         }
 
-        private static func convertUserGroup(_ group: LibboxTailscaleUserGroup) -> TailscaleUserGroupData {
-            var peers: [TailscalePeerData] = []
-            if let peerIterator = group.peers() {
-                while peerIterator.hasNext() {
-                    if let peer = peerIterator.next() {
-                        peers.append(convertPeer(peer))
-                    }
-                }
-            }
-            return TailscaleUserGroupData(
+        private static func convertUserGroup(_ group: TailscaleUserGroup) -> TailscaleUserGroupData {
+            TailscaleUserGroupData(
                 id: group.userID,
                 loginName: group.loginName,
                 displayName: group.displayName,
                 profilePicURL: group.profilePicURL,
-                peers: peers
+                peers: group.peers.map(convertPeer)
             )
         }
 
-        private static func convertPeer(_ peer: LibboxTailscalePeer) -> TailscalePeerData {
-            var ips: [String] = []
-            if let ipIterator = peer.tailscaleIPs() {
-                while ipIterator.hasNext() {
-                    ips.append(ipIterator.next())
-                }
-            }
-            var sshKeys: [String] = []
-            if let keyIterator = peer.sshHostKeys() {
-                while keyIterator.hasNext() {
-                    sshKeys.append(keyIterator.next())
-                }
-            }
-            return TailscalePeerData(
+        private static func convertPeer(_ peer: TailscalePeer) -> TailscalePeerData {
+            TailscalePeerData(
                 id: peer.dnsName.isEmpty ? peer.hostName : peer.dnsName,
                 stableID: peer.stableID,
                 hostName: peer.hostName,
                 dnsName: peer.dnsName,
                 os: peer.os,
-                tailscaleIPs: ips,
-                sshHostKeys: sshKeys,
+                tailscaleIPs: peer.tailscaleIPs,
+                sshHostKeys: peer.sshHostKeys,
                 online: peer.online,
                 exitNode: peer.exitNode,
                 exitNodeOption: peer.exitNodeOption,

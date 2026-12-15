@@ -21,7 +21,7 @@ import PackageDescription
 //     monitor, seeds from `currentPath` and waits with a bound - and the part of it that can be wrong
 //     is expressed in this policy, which is here. The adapter's own shape is asserted by
 //     `scripts/run-interface-startup-tests.sh`.
-//   * `LibboxInterfaceUpdateListenerProtocol`. The callback's effect on the listener is
+//   * `InterfaceUpdateListenerRef`. The callback's effect on the listener is
 //     `onUpdateDefaultInterface`, which is about describing a path rather than about whether startup
 //     can hang.
 let package = Package(

@@ -13,8 +13,8 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     private static let logger = Logger(category: "ExtensionProvider")
 
     private let stateLock = NSLock()
-    private var storedCommandServer: LibboxCommandServer?
-    public private(set) var commandServer: LibboxCommandServer? {
+    private var storedCommandServer: CommandServer?
+    public private(set) var commandServer: CommandServer? {
         get {
             stateLock.lock()
             defer {
@@ -314,7 +314,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     #endif
 
     override public init() {
-        LibboxPrepareCrashSignalHandlers()
+        prepareCrashSignalHandlers()
         #if os(macOS)
             if Variant.useSystemExtension {
                 NativeCrashReporter.installForCurrentProcess(
@@ -327,7 +327,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         #else
             NativeCrashReporter.installForCurrentProcess()
         #endif
-        LibboxReinstallCrashSignalHandlers()
+        reinstallCrashSignalHandlers()
         super.init()
     }
 
@@ -397,56 +397,58 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // promised the new one, and the next start without explicit options read the failed one. A
         // record is evidence that a document is what runs, and evidence is written by the party that
         // established it - see the commit after `startTunnel0()` below.
-        let options = LibboxSetupOptions()
-        options.basePath = basePath
-        options.workingPath = workingPath
-        options.tempPath = tempPath
-
-        options.logMaxLines = 3000
-        options.debug = Variant.inDebug
-        options.crashReportSource = "NetworkExtension"
-        options.appVersion = Bundle.application.versionNumber
-        options.appMarketingVersion = Bundle.application.version
-        options.platformMetadata = platformMetadata()
-
         #if os(tvOS)
-            if let port = effectiveOptions["commandServerPort"] as? NSNumber {
-                options.commandServerListenPort = port.int32Value
-            }
-            if let secret = effectiveOptions["commandServerSecret"] as? String {
-                options.commandServerSecret = secret
-            }
+            let commandServerListenPort = (effectiveOptions["commandServerPort"] as? NSNumber)?.int32Value ?? 0
+            let commandServerSecret = effectiveOptions["commandServerSecret"] as? String ?? ""
+        #else
+            let commandServerListenPort: Int32 = 0
+            let commandServerSecret = ""
         #endif
 
         #if os(macOS)
-            options.oomKillerEnabled = (effectiveOptions["oomKillerEnabled"] as? NSNumber)?.boolValue ?? false
+            let oomKillerEnabled = (effectiveOptions["oomKillerEnabled"] as? NSNumber)?.boolValue ?? false
             let oomMemoryLimitMB = (effectiveOptions["oomMemoryLimitMB"] as? NSNumber)?.int64Value ?? 0
-            options.oomMemoryLimit = oomMemoryLimitMB * 1024 * 1024
-            options.oomKillerDisabled = !((effectiveOptions["oomKillerKillConnections"] as? NSNumber)?.boolValue ?? false)
+            let oomKillerDisabled = !((effectiveOptions["oomKillerKillConnections"] as? NSNumber)?.boolValue ?? false)
         #else
-            options.oomKillerEnabled = true
+            let oomKillerEnabled = true
+            let oomMemoryLimitMB: Int64 = 0
+            let oomKillerDisabled = false
         #endif
-        options.powerReportEnabled = (effectiveOptions["powerReportEnabled"] as? NSNumber)?.boolValue ?? false
 
-        var setupError: NSError?
-        LibboxSetup(options, &setupError)
-        if let setupError {
-            throw ExtensionStartupError("(packet-tunnel) error: setup service: \(setupError.localizedDescription)")
+        let options = SetupOptions(
+            basePath: basePath,
+            workingPath: workingPath,
+            tempPath: tempPath,
+            crashReportSource: "NetworkExtension",
+            platformMetadata: platformMetadata(),
+            commandServerListenPort: commandServerListenPort,
+            commandServerSecret: commandServerSecret,
+            logMaxLines: 3000,
+            debug: Variant.inDebug,
+            oomKillerEnabled: oomKillerEnabled,
+            oomKillerDisabled: oomKillerDisabled,
+            oomMemoryLimit: oomMemoryLimitMB * 1024 * 1024,
+            powerReportEnabled: (effectiveOptions["powerReportEnabled"] as? NSNumber)?.boolValue ?? false
+        )
+
+        do {
+            try setup(options)
+        } catch {
+            throw ExtensionStartupError("(packet-tunnel) error: setup service: \(error.localizedDescription)")
         }
-        LibboxPromoteOOMDraft()
-        LibboxDiscardPowerReportDraft()
+        promoteOOMDraft()
+        discardPowerReportDraft()
 
-        var error: NSError?
-        commandServer = LibboxNewCommandServer(platformInterface, platformInterface, &error)
-        if let error {
+        do {
+            commandServer = try newCommandServer(platformInterface, platformInterface)
+        } catch {
             throw ExtensionStartupError("(packet-tunnel): create command server error: \(error.localizedDescription)")
         }
         // The reporter is attached BEFORE the server starts serving: `commandServer.start()` is
         // the only call in this start that can open the TUN, and an engine that fails during the
         // first apply must already have somewhere to report. It is attached explicitly rather
-        // than inferred from the platform interface because gomobile materialises one proxy type
-        // per interface the platform object is passed as, so a conformance added later is
-        // invisible through the `LibboxPlatformInterfaceProtocol` value.
+        // than inferred from the platform interface because the FFI callback surface cannot see
+        // a conformance the Swift object adds beyond `PlatformInterface`.
         let reporter = TunFailureReporter(provider: self, session: failureSession)
         commandServer?.setTunFailureGenerationReporter(reporter)
         tunFailureReporter = reporter
@@ -587,7 +589,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
 
     func writeMessage(_ message: String, level: LogLevel = .error) {
         if let commandServer {
-            commandServer.writeMessage(Int32(level.rawValue), message: message)
+            commandServer.writeMessage(Int32(level.rawValue), message)
         }
     }
 
@@ -820,7 +822,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     private func startService(isReload: Bool = false,
                               reinstallsPlatformSettings: Bool = false,
                               requestID: String = "",
-                              attemptStopToken: UInt64? = nil) async throws -> LibboxApplyOutcomeDocument?
+                              attemptStopToken: UInt64? = nil) async throws -> ApplyOutcomeDocument?
     {
         guard let configContent = tunnelOptions?["configContent"] as? String else {
             throw ExtensionStartupError("(packet-tunnel) error: missing configContent in tunnel options")
@@ -833,16 +835,23 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             throw ExtensionStartupError("(packet-tunnel) error: command server is not running")
         }
 
-        let options = LibboxOverrideOptions()
         #if os(iOS)
             // The local signing loopback address is injected into this run's in-memory
             // configuration, never into the profile file. Turning the switch off and reloading
             // therefore leaves the user's configuration exactly as they wrote it, and the core
             // only ever sees the address while the switch is on.
-            if overridePreferences?.localSigningLoopback == true {
-                options.loopbackAddress = [Self.localSigningLoopbackAddress].toStringIterator()
-            }
+            let loopbackAddress: [String] = overridePreferences?.localSigningLoopback == true
+                ? [Self.localSigningLoopbackAddress]
+                : []
+        #else
+            let loopbackAddress: [String] = []
         #endif
+        let options = OverrideOptions(
+            autoRedirect: false,
+            includePackage: [],
+            excludePackage: [],
+            loopbackAddress: loopbackAddress
+        )
         #if os(iOS)
             // A new tunnel session must not inherit the previous session's success. A reload keeps
             // the running TUN and deliberately does not re-check - unless it is reinstalling the
@@ -856,7 +865,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // region: it can take three seconds, and `stopService()` (called from the core's gRPC
         // goroutine) must not block behind it. The generation makes that safe.
         var generation: UInt64 = 0
-        var document: LibboxApplyOutcomeDocument?
+        var document: ApplyOutcomeDocument?
         // HK-P1-03-R2: the token is read before this attempt begins. A platform-settings rebuild
         // stops the old service and then starts a new one inside the SAME session, so the
         // session-wide stop latch must be re-opened for the rebuilt service - but only if no stop
@@ -908,30 +917,22 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         do {
             try withServiceLifecycleLock {
                 generation = bumpServiceGeneration()
-                // The request token reaches the kernel now. `applyServiceChangeReport(withRequest:)`
+                // The request token reaches the kernel now. `applyServiceChangeReportWithRequest`
                 // echoes it in `report.requestId` and names the instance it left running, which is
                 // what the receipt carries back to the app. A kernel that predates the entry falls
                 // back to the token-less call: refusing there would turn an old core into a
                 // tunnel that cannot reload at all.
-                let box: LibboxStringBox?
+                let report: String
                 if requestID.isEmpty {
-                    box = commandServer.applyServiceChangeReport(configContent, options: options)
+                    report = commandServer.applyServiceChangeReport(configContent, options)
                 } else {
-                    // The Go method is `ApplyServiceChangeReportWithRequest`; the gomobile-generated
-                    // ObjC selector `applyServiceChangeReportWithRequest:configContent:options:`
-                    // imports into Swift with "WithRequest" split off as the first argument label.
-                    // Spelling the Go name here does not compile, which is how this call was broken
-                    // on every Apple target while the rest of the module compiled.
-                    box = commandServer.applyServiceChangeReport(
-                        withRequest: requestID,
-                        configContent: configContent,
-                        options: options
+                    report = commandServer.applyServiceChangeReportWithRequest(
+                        requestID,
+                        configContent,
+                        options
                     )
                 }
-                guard let box else {
-                    throw ExtensionStartupError("(packet-tunnel) the command server returned no apply report")
-                }
-                document = LibboxApplyOutcomeDocument.decode(box.value)
+                document = ApplyOutcomeDocument.decode(report)
             }
         } catch {
             throw ExtensionStartupError("(packet-tunnel) error: start service: \(error.localizedDescription)")
@@ -1528,7 +1529,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     /// `defer` runs at the end of its enclosing SCOPE, so the flag is set and cleared in a function
     /// of its own: inside the `if` it would be cleared the moment the close returned, which is
     /// exactly the gap the app draws as "the tunnel came back" while nothing is running.
-    private func performApply(reinstallsPlatformSettings: Bool, requestID: String = "") async throws -> LibboxApplyOutcomeDocument? {
+    private func performApply(reinstallsPlatformSettings: Bool, requestID: String = "") async throws -> ApplyOutcomeDocument? {
         reasserting = reinstallsPlatformSettings
         defer {
             reasserting = false
@@ -1564,7 +1565,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     /// app as "nothing is running".
     struct ExtensionApplyFailure: LocalizedError {
         let message: String
-        let document: LibboxApplyOutcomeDocument?
+        let document: ApplyOutcomeDocument?
 
         var errorDescription: String? {
             message
@@ -1681,18 +1682,17 @@ open class ExtensionProvider: NEPacketTunnelProvider {
 /// that rule: a report that arrives after this session stopped, after a newer session began, or
 /// for a TUN a rebuild replaced must not reach `cancelTunnelWithError`. The provider decides that;
 /// this object only carries the numbers libbox gives it.
-private final class TunFailureReporter: NSObject, LibboxTunFailureGenerationReporterProtocol {
+private final class TunFailureReporter: TunFailureGenerationReporter, @unchecked Sendable {
     private weak var provider: ExtensionProvider?
     private let session: UInt64
 
     init(provider: ExtensionProvider, session: UInt64) {
         self.provider = provider
         self.session = session
-        super.init()
     }
 
-    func reportTunFailure(_ generation: Int64, reason: String?) {
-        let reason = reason ?? String(localized: "the core reported a tunnel failure without a reason")
+    func reportTunFailure(_ generation: Int64, _ reason: String) {
+        let reason = reason.isEmpty ? String(localized: "the core reported a tunnel failure without a reason") : reason
         provider?.handleTunnelFailure(
             session: session,
             generation: generation,

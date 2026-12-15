@@ -37,12 +37,12 @@ public enum LogLevel: Int, CaseIterable, Identifiable {
 }
 
 public struct TrafficSnapshot {
-    public var status: LibboxStatusMessage?
+    public var status: StatusMessage?
     public var uplinkHistory: [CGFloat]
     public var downlinkHistory: [CGFloat]
 
     public init(
-        status: LibboxStatusMessage? = nil,
+        status: StatusMessage? = nil,
         uplinkHistory: [CGFloat] = Array(repeating: 0, count: 30),
         downlinkHistory: [CGFloat] = Array(repeating: 0, count: 30)
     ) {
@@ -70,7 +70,7 @@ public class CommandClient {
 
     private let connectionTypes: [ConnectionType]
     private let localOnly: Bool
-    @PerceptionIgnored private var commandClient: LibboxCommandClient?
+    @PerceptionIgnored private var commandClient: Libbox.CommandClient?
     @PerceptionIgnored private var connectTask: Task<Void, Never>?
     @PerceptionIgnored private var activeConnectionToken: UInt64 = 0
     @PerceptionIgnored private var isConnecting = false
@@ -89,18 +89,18 @@ public class CommandClient {
     public let events = PassthroughSubject<Event, Never>()
     // Coalesce traffic updates so SwiftUI re-renders once per status tick.
     private var trafficSnapshot = TrafficSnapshot()
-    public var status: LibboxStatusMessage? {
+    public var status: StatusMessage? {
         trafficSnapshot.status
     }
 
-    public var statusPublisher: AnyPublisher<LibboxStatusMessage?, Never> {
+    public var statusPublisher: AnyPublisher<StatusMessage?, Never> {
         statusSubject.eraseToAnyPublisher()
     }
 
-    private let statusSubject = CurrentValueSubject<LibboxStatusMessage?, Never>(nil)
+    private let statusSubject = CurrentValueSubject<StatusMessage?, Never>(nil)
 
     public var groups: [OutboundGroup]?
-    public var outbounds: [LibboxOutboundGroupItem]?
+    public var outbounds: [Libbox.OutboundGroupItem]?
     /// The log window, as its own observable object.
     ///
     /// It is deliberately *not* a `@Published` property of this client. Every view reading the
@@ -116,9 +116,10 @@ public class CommandClient {
 
     public var connectionStateFilter = ConnectionStateFilter.active
     public var connectionSort = ConnectionSort.byDate
-    public var connections: [LibboxConnection]?
+    public var connectionSearch = ""
+    public var connections: [Libbox.Connection]?
     @PerceptionIgnored private lazy var connectionQueue = DispatchQueue(label: "CommandClient.connections", qos: .userInitiated)
-    @PerceptionIgnored private var connectionsStore: LibboxConnections?
+    @PerceptionIgnored private var connectionsStore: Connections?
 
     public var uplinkHistory: [CGFloat] {
         trafficSnapshot.uplinkHistory
@@ -151,6 +152,11 @@ public class CommandClient {
 
     public convenience init(_ connectionType: ConnectionType, logMaxLines: Int = 300, localOnly: Bool = false) {
         self.init([connectionType], logMaxLines: logMaxLines, localOnly: localOnly)
+    }
+
+    deinit {
+        connectTask?.cancel()
+        try? commandClient?.disconnect()
     }
 
     public func setupMockData() {
@@ -270,10 +276,10 @@ public class CommandClient {
         guard isConnected, startedAt == nil else { return }
         let token = activeConnectionToken
         Task.detached { [weak self] in
-            guard let client = try? CommandTarget.standaloneClient() else { return }
-            var value: Int64 = 0
-            try? client.getStartedAt(&value)
-            guard value > 0 else { return }
+            guard let client = try? CommandTarget.standaloneClient(),
+                  let value = try? client.getStartedAt(),
+                  value > 0
+            else { return }
             let date = Date(timeIntervalSince1970: Double(value) / 1000)
             await MainActor.run {
                 guard let self, self.activeConnectionToken == token, self.isConnected else { return }
@@ -295,32 +301,20 @@ public class CommandClient {
         updateConnections(store, events: nil)
     }
 
-    private func updateConnections(_ store: LibboxConnections, events: LibboxConnectionEvents?) {
+    private func updateConnections(_ store: Connections, events: ConnectionEvents?) {
         let token = activeConnectionToken
         let state = connectionStateFilter
         let sort = connectionSort
+        let search = connectionSearch
         connectionQueue.async {
             if let events {
-                store.apply(events)
-            } else {
-                store.filterState(Int32(state.rawValue))
+                store.applyEvents(events)
             }
-            switch sort {
-            case .byDate:
-                store.sortByDate()
-            case .byTraffic:
-                store.sortByTraffic()
-            case .byTrafficTotal:
-                store.sortByTrafficTotal()
-            }
-            let iterator = store.iterator()!
-            var snapshot: [LibboxConnection] = []
-            while iterator.hasNext() {
-                snapshot.append(iterator.next()!)
-            }
-            DispatchQueue.main.async { [weak self, snapshot] in
+            let snapshot = store.query(Int32(state.rawValue), Int32(sort.rawValue), search, 0).items
+            DispatchQueue.main.async { [weak self] in
                 guard let self, self.activeConnectionToken == token,
-                      self.connectionStateFilter == state, self.connectionSort == sort else { return }
+                      self.connectionStateFilter == state, self.connectionSort == sort,
+                      self.connectionSearch == search else { return }
                 self.connections = snapshot
             }
         }
@@ -340,36 +334,34 @@ public class CommandClient {
             await initializeConnectionFilterState()
         }
 
-        let clientOptions = LibboxCommandClientOptions()
-        for connectionType in connectionTypes {
+        let commands: [Int32] = connectionTypes.map { connectionType in
             switch connectionType {
             case .status:
-                clientOptions.addCommand(LibboxCommandStatus)
+                CommandStatus
             case .groups:
-                clientOptions.addCommand(LibboxCommandGroup)
+                CommandGroup
             case .log:
-                clientOptions.addCommand(LibboxCommandLog)
+                CommandLog
             case .clashMode:
-                clientOptions.addCommand(LibboxCommandClashMode)
+                CommandClashMode
             case .connections:
-                clientOptions.addCommand(LibboxCommandConnections)
+                CommandConnections
             case .outbounds:
-                clientOptions.addCommand(LibboxCommandOutbounds)
+                CommandOutbounds
             }
         }
-        clientOptions.statusInterval = Int64(NSEC_PER_SEC)
-        let client: LibboxCommandClient
+        let clientOptions = CommandClientOptions(commands: commands, statusInterval: Int64(NSEC_PER_SEC))
+        let client: Libbox.CommandClient
         if !localOnly, let server = CommandTarget.remoteServer {
-            var clientError: NSError?
-            let remoteClient = LibboxNewRemoteCommandClient(clientHandler(self, connectionToken: token), clientOptions, CommandTarget.libboxOptions(server), &clientError)
-            if let clientError {
-                await reportConnectError(token: token, error: clientError)
+            do {
+                client = try newRemoteCommandClient(clientHandler(self, connectionToken: token), clientOptions, CommandTarget.libboxOptions(server))!
+            } catch {
+                await reportConnectError(token: token, error: error)
                 await finishConnectionAttempt(token: token, client: nil)
                 return
             }
-            client = remoteClient!
         } else {
-            client = LibboxNewCommandClient(clientHandler(self, connectionToken: token), clientOptions)!
+            client = newCommandClient(clientHandler(self, connectionToken: token), clientOptions)!
         }
         do {
             try client.connect()
@@ -393,7 +385,7 @@ public class CommandClient {
         }
     }
 
-    private func finishConnectionAttempt(token: UInt64, client: LibboxCommandClient?) async {
+    private func finishConnectionAttempt(token: UInt64, client: Libbox.CommandClient?) async {
         await MainActor.run { [self] in
             guard token == activeConnectionToken else {
                 if let client {
@@ -409,8 +401,8 @@ public class CommandClient {
         }
     }
 
-    private class clientHandler: NSObject, LibboxCommandClientHandlerProtocol {
-        private let commandClient: CommandClient
+    private final class clientHandler: CommandClientHandler, @unchecked Sendable {
+        private weak var commandClient: CommandClient?
         private let connectionToken: UInt64
         private var lastGroups: [OutboundGroup]?
 
@@ -419,13 +411,16 @@ public class CommandClient {
             self.connectionToken = connectionToken
         }
 
-        private func isActiveConnection() -> Bool {
-            commandClient.activeConnectionToken == connectionToken
+        private func activeClient() -> CommandClient? {
+            guard let commandClient, commandClient.activeConnectionToken == connectionToken else {
+                return nil
+            }
+            return commandClient
         }
 
         func connected() {
             DispatchQueue.main.async { [self] in
-                guard isActiveConnection() else { return }
+                guard let commandClient = activeClient() else { return }
                 if commandClient.connectionTypes.contains(.log) {
                     commandClient.logStore.resetForNewConnection()
                 }
@@ -443,10 +438,10 @@ public class CommandClient {
             }
         }
 
-        func disconnected(_ message: String?) {
+        func disconnected(_ message: String) {
             DispatchQueue.main.async { [self] in
-                guard isActiveConnection() else { return }
-                if let message {
+                guard let commandClient = activeClient() else { return }
+                if !message.isEmpty {
                     commandClient.lastError = message
                 }
                 // Whether this was a live subscription ending, as opposed to an attempt that never
@@ -456,21 +451,21 @@ public class CommandClient {
                 commandClient.isConnected = false
                 commandClient.isReconnecting = false
                 commandClient.startedAt = nil
-                if let message {
+                if !message.isEmpty {
                     commandClient.events.send(.error(message))
                 }
                 if wasLive {
                     commandClient.recoverFromUnexpectedLoss(wasLive: wasLive)
                 }
             }
-            if let message {
+            if !message.isEmpty {
                 logger.debug("client disconnected: \(message)")
             }
         }
 
         func setDefaultLogLevel(_ level: Int32) {
             DispatchQueue.main.async { [self] in
-                guard isActiveConnection() else { return }
+                guard let commandClient = activeClient() else { return }
                 // Log state, so it is published by the store and not by the client: a level report
                 // must not invalidate a view that only draws traffic.
                 commandClient.logStore.setDefaultLogLevel(Int(level))
@@ -479,23 +474,19 @@ public class CommandClient {
 
         func clearLogs() {
             DispatchQueue.main.async { [self] in
-                guard isActiveConnection() else { return }
+                guard let commandClient = activeClient() else { return }
                 commandClient.clearLogs()
             }
         }
 
-        func writeLogs(_ messageList: (any LibboxLogIteratorProtocol)?) {
-            guard let messageList, isActiveConnection() else { return }
+        func writeLogs(_ messageList: [Libbox.LogEntry]) {
+            guard activeClient() != nil else { return }
 
             // Collect new logs
-            var newLogs: [LogEntry] = []
-            while messageList.hasNext() {
-                let logEntry = messageList.next()!
-                newLogs.append(LogEntry(level: Int(logEntry.level), message: logEntry.message))
-            }
+            let newLogs = messageList.map { LogEntry(level: Int($0.level), message: $0.message) }
 
             DispatchQueue.main.async { [self] in
-                guard isActiveConnection() else { return }
+                guard let commandClient = activeClient() else { return }
                 // The store owns the window, the drop count, the loaded-backlog flag and the
                 // announcement; this callback's job is only to hand it the batch from the connection
                 // that is still current. An empty batch is still handed over: the core's first
@@ -505,12 +496,12 @@ public class CommandClient {
             }
         }
 
-        func writeStatus(_ message: LibboxStatusMessage?) {
+        func writeStatus(_ message: StatusMessage) {
             DispatchQueue.main.async { [self] in
-                guard isActiveConnection() else { return }
+                guard let commandClient = activeClient() else { return }
                 var snapshot = commandClient.trafficSnapshot
                 snapshot.status = message
-                if let message, message.trafficAvailable {
+                if message.trafficAvailable {
                     snapshot.uplinkHistory.removeFirst()
                     snapshot.uplinkHistory.append(CGFloat(message.uplink))
 
@@ -522,61 +513,53 @@ public class CommandClient {
             }
         }
 
-        func writeGroups(_ groups: LibboxOutboundGroupIteratorProtocol?) {
-            guard let groups, isActiveConnection() else { return }
-            var newGroups: [OutboundGroup] = []
-            while groups.hasNext() {
-                newGroups.append(OutboundGroup(groups.next()!))
-            }
+        func writeGroups(_ groups: [Libbox.OutboundGroup]) {
+            guard activeClient() != nil else { return }
+            let newGroups = groups.map(OutboundGroup.init)
             if newGroups == lastGroups {
                 return
             }
             lastGroups = newGroups
             DispatchQueue.main.async { [self] in
-                guard isActiveConnection() else { return }
+                guard let commandClient = activeClient() else { return }
                 commandClient.groups = newGroups
             }
         }
 
-        func writeOutbounds(_ message: (any LibboxOutboundGroupItemIteratorProtocol)?) {
-            guard let message, isActiveConnection() else { return }
-            var newOutbounds: [LibboxOutboundGroupItem] = []
-            while message.hasNext() {
-                newOutbounds.append(message.next()!)
-            }
+        func writeOutbounds(_ message: [Libbox.OutboundGroupItem]) {
+            guard activeClient() != nil else { return }
             DispatchQueue.main.async { [self] in
-                guard isActiveConnection() else { return }
-                commandClient.outbounds = newOutbounds
+                guard let commandClient = activeClient() else { return }
+                commandClient.outbounds = message
             }
         }
 
-        func initializeClashMode(_ modeList: LibboxStringIteratorProtocol?, currentMode: String?) {
+        func initializeClashMode(_ modeList: [String], _ currentMode: String) {
             DispatchQueue.main.async { [self] in
-                guard isActiveConnection() else { return }
-                commandClient.clashModeList = modeList!.toArray()
-                commandClient.clashMode = currentMode!
+                guard let commandClient = activeClient() else { return }
+                commandClient.clashModeList = modeList
+                commandClient.clashMode = currentMode
             }
         }
 
-        func updateClashMode(_ newMode: String?) {
+        func updateClashMode(_ newMode: String) {
             DispatchQueue.main.async { [self] in
-                guard isActiveConnection() else { return }
-                commandClient.clashMode = newMode!
+                guard let commandClient = activeClient() else { return }
+                commandClient.clashMode = newMode
             }
         }
 
-        func write(_ events: LibboxConnectionEvents?) {
+        func writeConnectionEvents(_ events: ConnectionEvents?) {
             guard let events else {
                 return
             }
             DispatchQueue.main.async { [self] in
-                guard isActiveConnection() else { return }
-                let store: LibboxConnections
+                guard let commandClient = activeClient() else { return }
+                let store: Connections
                 if let existing = commandClient.connectionsStore {
                     store = existing
                 } else {
-                    store = LibboxNewConnections()!
-                    store.filterState(Int32(commandClient.connectionStateFilter.rawValue))
+                    store = newConnections()!
                     commandClient.connectionsStore = store
                 }
                 commandClient.updateConnections(store, events: events)

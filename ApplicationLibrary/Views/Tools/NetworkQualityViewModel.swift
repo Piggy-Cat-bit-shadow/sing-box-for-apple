@@ -34,7 +34,7 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
     public var isRunning = false
     public var selectedOutbound: String = ""
 
-    public var configURL: String = LibboxNetworkQualityDefaultConfigURL {
+    public var configURL: String = NetworkQualityDefaultConfigURL {
         didSet {
             guard !isLoadingPreferences else { return }
             saveConfigURLTask?.cancel()
@@ -75,8 +75,8 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
 
     @PerceptionIgnored private var isLoadingPreferences = false
     @PerceptionIgnored private var saveConfigURLTask: Task<Void, Never>?
-    @PerceptionIgnored private var standaloneTest: LibboxNetworkQualityTest?
-    @PerceptionIgnored private var nqSession: LibboxNetworkQualityTestSession?
+    @PerceptionIgnored private var standaloneTest: NetworkQualityTest?
+    @PerceptionIgnored private var nqSession: NetworkQualityTestSession?
     @PerceptionIgnored private var runningTask: Task<Void, Never>?
     /// Who owns the test while the core is still answering with its session handle.
     @PerceptionIgnored private var ownership = SubscriptionOwnership()
@@ -147,18 +147,18 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
             Task { [weak self] in
                 do {
                     let session = try await Task.detached {
-                        try CommandTarget.standaloneClient().startNetworkQualityTest(configURL, outboundTag: outboundTag, serial: serial, maxRuntimeSeconds: maxRuntimeSeconds, http3: http3, handler: handler)
+                        try CommandTarget.standaloneClient().startNetworkQualityTest(configURL, outboundTag, serial, maxRuntimeSeconds, http3, handler)
                     }.value
                     guard let self else {
                         // The page is gone; nobody can close this session but us.
-                        try? session.close()
+                        try? session?.close()
                         return
                     }
                     guard self.ownership.isCurrent(token) else {
                         // `cancel()` ran while the core was producing the session. Adopting it now
                         // would leave a running test nothing can stop - and unlike a status stream,
                         // this one puts traffic on the wire.
-                        try? session.close()
+                        try? session?.close()
                         return
                     }
                     self.nqSession = session
@@ -171,7 +171,7 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
         } else {
             // The force-unwrap this replaces trapped when the core could not hand out a test object -
             // a plain allocation failure that must become an error, not a crash.
-            guard let test = LibboxNewNetworkQualityTest() else {
+            guard let test = newNetworkQualityTest() else {
                 isRunning = false
                 alert = AlertState(errorMessage: "The network quality test could not be created")
                 return
@@ -182,7 +182,7 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
             // actor, so the page could not redraw until it returned. It needs no view state; only
             // its callbacks touch the view model, and they already hop to the main queue.
             Task.detached(priority: .userInitiated) {
-                test.start(configURL, serial: serial, maxRuntimeSeconds: maxRuntimeSeconds, http3: http3, handler: handler)
+                test.start(configURL, serial, maxRuntimeSeconds, http3, handler)
             }
         }
     }
@@ -211,15 +211,14 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
         isRunning = false
     }
 
-    private final class TestHandler: NSObject, LibboxNetworkQualityTestHandlerProtocol, @unchecked Sendable {
+    private final class TestHandler: NetworkQualityTestHandler, @unchecked Sendable {
         private weak var viewModel: NetworkQualityViewModel?
 
         init(_ viewModel: NetworkQualityViewModel?) {
             self.viewModel = viewModel
         }
 
-        func onProgress(_ progress: LibboxNetworkQualityProgress?) {
-            guard let progress else { return }
+        func onProgress(_ progress: NetworkQualityProgress) {
             let phase = progress.phase
             let idleLatencyMs = progress.idleLatencyMs
             let downloadCapacity = progress.downloadCapacity
@@ -236,8 +235,7 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
             }
         }
 
-        func onResult(_ result: LibboxNetworkQualityResult?) {
-            guard let result else { return }
+        func onResult(_ result: NetworkQualityResult) {
             let idleLatencyMs = result.idleLatencyMs
             let downloadCapacity = result.downloadCapacity
             let uploadCapacity = result.uploadCapacity
@@ -249,7 +247,7 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
             let uploadRPMAccuracy = result.uploadRPMAccuracy
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isRunning else { return }
-                viewModel.applyMetrics(phase: LibboxNetworkQualityPhaseDone, idleLatencyMs: idleLatencyMs, downloadCapacity: downloadCapacity, uploadCapacity: uploadCapacity, downloadRPM: downloadRPM, uploadRPM: uploadRPM, downloadCapacityAccuracy: downloadCapacityAccuracy, uploadCapacityAccuracy: uploadCapacityAccuracy, downloadRPMAccuracy: downloadRPMAccuracy, uploadRPMAccuracy: uploadRPMAccuracy)
+                viewModel.applyMetrics(phase: NetworkQualityPhaseDone, idleLatencyMs: idleLatencyMs, downloadCapacity: downloadCapacity, uploadCapacity: uploadCapacity, downloadRPM: downloadRPM, uploadRPM: uploadRPM, downloadCapacityAccuracy: downloadCapacityAccuracy, uploadCapacityAccuracy: uploadCapacityAccuracy, downloadRPMAccuracy: downloadRPMAccuracy, uploadRPMAccuracy: uploadRPMAccuracy)
                 viewModel.isRunning = false
                 viewModel.nqSession = nil
                 viewModel.runningTask = nil
@@ -257,14 +255,14 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
             }
         }
 
-        func onError(_ message: String?) {
+        func onError(_ message: String) {
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isRunning else { return }
                 viewModel.isRunning = false
                 viewModel.nqSession = nil
                 viewModel.runningTask = nil
                 viewModel.standaloneTest = nil
-                if let message {
+                if !message.isEmpty {
                     viewModel.alert = AlertState(errorMessage: message)
                 }
             }

@@ -60,9 +60,9 @@
     /// the server was gone publishes into nothing rather than into a closed core, and the publisher
     /// cannot keep a closed server alive either.
     final class CommandServerScreenStatePublisher: ScreenStatePublishing {
-        private weak var commandServer: LibboxCommandServer?
+        private weak var commandServer: CommandServer?
 
-        init(_ commandServer: LibboxCommandServer) {
+        init(_ commandServer: CommandServer) {
             self.commandServer = commandServer
         }
 
@@ -91,7 +91,7 @@
 
     extension ScreenStateObserver {
         /// The observer as `ExtensionProvider` uses it.
-        convenience init(commandServer: LibboxCommandServer, onScreenOn: (() -> Void)? = nil) {
+        convenience init(commandServer: CommandServer, onScreenOn: (() -> Void)? = nil) {
             self.init(notify: SystemNotifyAPI(),
                       publisher: CommandServerScreenStatePublisher(commandServer),
                       onScreenOn: onScreenOn)

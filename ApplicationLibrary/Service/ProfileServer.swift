@@ -93,9 +93,9 @@ public class ProfileServer {
             if data.isEmpty {
                 return
             }
-            let messageType = Int64(data[0])
+            let messageType = Int(data[0])
             switch messageType {
-            case LibboxMessageTypeProfileContentRequest:
+            case MessageTypeProfileContentRequest:
                 try await processProfileContentRequest(data)
             default:
                 throw NSError(domain: "ProfileServer", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Unexpected message type \(messageType)")])
@@ -103,64 +103,52 @@ public class ProfileServer {
         }
 
         private func processProfileContentRequest(_ data: Data) async throws {
-            var error: NSError?
-            let request = LibboxDecodeProfileContentRequest(data, &error)
-            if let error {
-                throw error
-            }
-
-            let profile = try await ProfileManager.get(request!.profileID)
+            let request = try decodeProfileContentRequest(data)
+            let profile = try await ProfileManager.get(request.profileID)
             guard let profile else {
                 throw NSError(domain: "ProfileServer", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Profile not found")])
             }
-            let content = LibboxProfileContent()
-            content.name = profile.name
+            let type: Int32
             switch profile.type {
             case .local:
-                content.type = LibboxProfileTypeLocal
+                type = ProfileTypeLocal
             case .icloud:
-                content.type = LibboxProfileTypeiCloud
+                type = ProfileTypeiCloud
             case .remote:
-                content.type = LibboxProfileTypeRemote
+                type = ProfileTypeRemote
             }
-            content.config = try profile.read()
-            if profile.type != .local {
-                content.remotePath = profile.remoteURL!
-            }
-            if profile.type == .remote {
-                content.autoUpdate = profile.autoUpdate
-                content.autoUpdateInterval = profile.autoUpdateInterval
-                if let lastUpdated = profile.lastUpdated {
-                    content.lastUpdated = Int64(lastUpdated.timeIntervalSince1970)
-                }
-            }
-            try await connection.write(content.encode())
+            let isRemote = profile.type == .remote
+            let content = try ProfileContent(
+                name: profile.name,
+                type: type,
+                config: profile.read(),
+                remotePath: profile.type == .local ? "" : profile.remoteURL!,
+                autoUpdate: isRemote && profile.autoUpdate,
+                autoUpdateInterval: isRemote ? profile.autoUpdateInterval : 0,
+                lastUpdated: isRemote ? profile.lastUpdated.map { Int64($0.timeIntervalSince1970) } ?? 0 : 0
+            )
+            try await connection.write(encodeProfileContent(content))
         }
 
         private func writeProfilePreviewList() async throws {
             let profiles = try await ProfileManager.list()
-            let encoder = LibboxProfileEncoder()
-            for profile in profiles {
-                let preview = LibboxProfilePreview()
-                preview.profileID = profile.mustID
-                preview.name = profile.name
+            let previews = profiles.map { profile in
+                let type: Int32
                 switch profile.type {
                 case .local:
-                    preview.type = LibboxProfileTypeLocal
+                    type = ProfileTypeLocal
                 case .icloud:
-                    preview.type = LibboxProfileTypeiCloud
+                    type = ProfileTypeiCloud
                 case .remote:
-                    preview.type = LibboxProfileTypeRemote
+                    type = ProfileTypeRemote
                 }
-                encoder.append(preview)
+                return Libbox.ProfilePreview(profileID: profile.mustID, name: profile.name, type: type)
             }
-            try await connection.write(encoder.encode())
+            try await connection.write(encodeProfiles(previews))
         }
 
         private func writeError(_ message: String) async {
-            let errorMessage = LibboxErrorMessage()
-            errorMessage.message = message
-            try? await connection.write(errorMessage.encode())
+            try? await connection.write(encodeErrorMessage(ErrorMessage(message: message)))
         }
     }
 }

@@ -27,7 +27,7 @@ let package = Package(
         // A minimal GRDB 7 surface. Module name must be `GRDB` because that is what the app
         // sources import.
         .target(name: "GRDB", path: "Sources/GRDB"),
-        // The one Libbox symbol the refresh file names.
+        // The Libbox surface the refresh file names.
         .target(name: "Libbox", path: "Sources/Libbox"),
         // The real subscription-usage sources.
         .target(name: "Core", dependencies: ["AppStubs"], path: "Sources/Core"),

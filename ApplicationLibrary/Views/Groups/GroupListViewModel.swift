@@ -1,4 +1,3 @@
-import Libbox
 import Library
 import Perception
 import SwiftUI
@@ -92,15 +91,15 @@ public class GroupListViewModel: BaseViewModel {
     private nonisolated func doSelectOutbound(_ request: SelectionRequest) async {
         do {
             let client = try CommandTarget.standaloneClient()
-            let box = try client.selectOutbound(
-                withRequest: request.groupTag,
-                outboundTag: request.outboundTag,
+            let report = try client.selectOutboundWithRequest(
+                request.groupTag,
+                request.outboundTag,
                 // The bridge binds the wire's uint64 as a signed 64-bit value; the ledger's
                 // counters are small and non-negative, so the conversion cannot lose an identity.
-                requestID: Int64(request.requestID),
-                expectedRevision: Int64(request.expectedRevision)
+                Int64(request.requestID),
+                Int64(request.expectedRevision)
             )
-            guard let readBack = SelectionReadBack.decode(box.value) else {
+            guard let readBack = SelectionReadBack.decode(report) else {
                 await MainActor.run {
                     settleSelectionFailure(request, message: "the selection answer could not be read")
                 }
@@ -160,7 +159,7 @@ public class GroupListViewModel: BaseViewModel {
 
     private nonisolated func setGroupExpand(tag: String, isExpand: Bool) async {
         do {
-            try await CommandTarget.standaloneClient().setGroupExpand(tag, isExpand: isExpand)
+            try CommandTarget.standaloneClient().setGroupExpand(tag, isExpand)
         } catch {
             await MainActor.run {
                 alert = AlertState(action: "update group expansion", error: error)
@@ -193,7 +192,7 @@ public class GroupListViewModel: BaseViewModel {
 
     private nonisolated func doURLTest(tag: String) async {
         do {
-            try await CommandTarget.standaloneClient().urlTest(tag)
+            try CommandTarget.standaloneClient().urlTest(tag)
         } catch {
             await MainActor.run {
                 alert = AlertState(action: "run URL test", error: error)

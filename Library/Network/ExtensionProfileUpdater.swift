@@ -127,11 +127,7 @@
             let remoteContent = try await fetch(profile.remoteURL)
             try ensureCurrent(generation, profileID)
             try await BlockingIO.run {
-                var error: NSError?
-                LibboxCheckConfig(remoteContent, &error)
-                if let error {
-                    throw error
-                }
+                try parseConfig(remoteContent)
             }
             guard let latestProfile = try await ProfileManager.get(profileID), latestProfile.autoUpdate, latestProfile.remoteURL == profile.remoteURL else {
                 throw CancellationError()
@@ -163,9 +159,15 @@
         }
 
         private func fetch(_ url: String?) async throws -> String {
-            // The 0.1.62 Libbox.xcframework does not expose `CommandServer.NewHTTPClient()`, so
-            // this fork uses the client's own fixed transport. The routed fetch remains an
-            // upstream-newer-kernel option once the bound Libbox provides that entry point.
+            if let commandServer = provider.commandServer {
+                do {
+                    return try await BlockingIO.run {
+                        try HTTPClient(commandServer.newHTTPClient()!).getString(url)
+                    }
+                } catch {
+                    provider.writeMessage("(profile-updater) fetch profile through tunnel: \(error.localizedDescription), retrying directly", level: .warn)
+                }
+            }
             return try await HTTPClient.getStringAsync(url)
         }
     }

@@ -71,7 +71,7 @@ public extension StoredMetadataTimestamps {
 /// defaults the tests replace. It always throws, so those defaults can never be mistaken for a
 /// working tunnel.
 public enum CommandTarget {
-    public static func standaloneClient(scope: CommandScope) throws -> LibboxCommandClient {
+    public static func standaloneClient(scope: CommandScope) throws -> Libbox.CommandClient {
         _ = scope
         throw UnavailableInTestPackage("the test package has no tunnel to ask for a command client")
     }

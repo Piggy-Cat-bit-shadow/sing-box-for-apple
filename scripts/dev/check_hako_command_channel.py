@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A command client may not be optional-chained: a nil client must be reportable, not skipped.
 
-`LibboxNewStandaloneCommandClient()` returns an **Optional**. `try? LibboxNewStandaloneCommandClient()?.trigger…()`
+`newStandaloneCommandClient()` returns an **Optional**. `try? newStandaloneCommandClient()?.trigger…()`
 therefore has three outcomes, and two of them look identical to the reader:
 
   * the client exists and the command is sent (fine);
@@ -17,7 +17,7 @@ merely discouraged - the fix is one line and the failure mode is silent.
 
 What the gate accepts instead:
 
-    guard let client = LibboxNewStandaloneCommandClient() else { report(); return }
+    guard let client = newStandaloneCommandClient() else { report(); return }
     try client.trigger…
 
     try CommandTarget.standaloneClient().…          # non-optional: throws in remote mode, traps locally
@@ -34,7 +34,7 @@ import re
 import sys
 
 #: The pattern. `\s*` because the chain may be wrapped.
-OPTIONAL_CHAIN = re.compile(r"LibboxNewStandaloneCommandClient\(\)\s*\?")
+OPTIONAL_CHAIN = re.compile(r"newStandaloneCommandClient\(\)\s*\?")
 
 #: The phone presentation files, plus the two phone-root files that talk to the client.
 GLOBS = ("ApplicationLibrary/Views/HakoStyle", "SFI")
@@ -90,7 +90,7 @@ def main() -> int:
               % len(problems))
         for relative, number, line in problems:
             print("  %s:%d  %s" % (relative, number, line))
-        print("\nUnwrap it first - `guard let client = LibboxNewStandaloneCommandClient() else { "
+        print("\nUnwrap it first - `guard let client = newStandaloneCommandClient() else { "
               "report(); return }` - so the nil answer reaches the reader instead of being skipped.")
         return 1
 

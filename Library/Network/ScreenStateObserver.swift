@@ -66,7 +66,7 @@ protocol DarwinNotifyAPI: AnyObject {
 
 /// What the observer is allowed to tell the core.
 ///
-/// A one-to-one mirror of the `LibboxCommandServer` record methods, and deliberately nothing more:
+/// A one-to-one mirror of the `CommandServer` record methods, and deliberately nothing more:
 ///
 ///   * `recordScreenState(on:)` -> `CommandServer.RecordScreenState` -> `Box.ScreenStateChanged`
 ///   * `recordLockState(locked:)` -> `CommandServer.RecordLockState` -> `Box.LockStateChanged`

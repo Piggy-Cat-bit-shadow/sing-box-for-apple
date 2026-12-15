@@ -6,7 +6,7 @@ public enum CommandTarget {
     private static var activeRemoteServer: RemoteServer?
     /// One gRPC channel per remote session: standalone calls reuse it instead of
     /// paying a TCP+TLS handshake (and leaking the connection) on every action.
-    private static var sharedRemoteClient: LibboxCommandClient?
+    private static var sharedRemoteClient: Libbox.CommandClient?
 
     public static var remoteServer: RemoteServer? {
         lock.lock()
@@ -60,12 +60,12 @@ public enum CommandTarget {
     /// between "the target is still current" and "here is its client" - the two facts a status page
     /// needs to describe one daemon. Nil means the page's reads would describe a target the user has
     /// left, which is reported instead of answered.
-    public static func sessionClient(for binding: Binding) throws -> LibboxCommandClient? {
+    public static func sessionClient(for binding: Binding) throws -> Libbox.CommandClient? {
         lock.lock()
         defer { lock.unlock() }
         switch (activeRemoteServer, binding.server) {
         case (nil, nil):
-            return LibboxNewStandaloneCommandClient()!
+            return newStandaloneCommandClient()!
         case let (active?, bound?) where active === bound:
             if let client = sharedRemoteClient {
                 return client
@@ -78,40 +78,28 @@ public enum CommandTarget {
         }
     }
 
-    public static func libboxOptions(_ server: RemoteServer) -> LibboxRemoteConnectionOptions {
-        let options = LibboxRemoteConnectionOptions()
-        options.url = RemoteServer.connectURL(server.url)
-        options.secret = server.secret
-        return options
+    public static func libboxOptions(_ server: RemoteServer) -> RemoteConnectionOptions {
+        RemoteConnectionOptions(url: RemoteServer.connectURL(server.url), secret: server.secret)
     }
 
     /// One-shot reachability probe for a draft (unsaved) server. Dials over the network
     /// and blocks until the probe completes, so it must run off the main thread.
     public static func probe(url: String, secret: String) -> Bool {
-        let options = LibboxRemoteConnectionOptions()
-        options.url = RemoteServer.connectURL(url)
-        options.secret = secret
-        var error: NSError?
-        guard let client = LibboxNewStandaloneRemoteCommandClient(options, &error), error == nil else {
+        let options = RemoteConnectionOptions(url: RemoteServer.connectURL(url), secret: secret)
+        guard let client = try? newStandaloneRemoteCommandClient(options) else {
             return false
         }
         defer { try? client.disconnect() }
-        var startedAt: Int64 = 0
-        do {
-            try client.getStartedAt(&startedAt)
-            return true
-        } catch {
-            return false
-        }
+        return (try? client.getStartedAt()) != nil
     }
 
     /// Returns a client for one-shot calls and streamed sessions. In remote mode the
     /// client is shared for the whole session — callers must not disconnect it.
-    public static func standaloneClient() throws -> LibboxCommandClient {
+    public static func standaloneClient() throws -> Libbox.CommandClient {
         lock.lock()
         defer { lock.unlock() }
         guard let server = activeRemoteServer else {
-            return LibboxNewStandaloneCommandClient()!
+            return newStandaloneCommandClient()!
         }
         if let client = sharedRemoteClient {
             return client
@@ -130,30 +118,25 @@ public enum CommandTarget {
     ///
     /// `.localTunnel` always builds a fresh standalone client, exactly as the local mode of
     /// `standaloneClient()` always did, and never hands out the session's shared remote channel.
-    public static func standaloneClient(scope: CommandScope) throws -> LibboxCommandClient {
+    public static func standaloneClient(scope: CommandScope) throws -> Libbox.CommandClient {
         switch scope {
         case .session:
             return try standaloneClient()
         case .localTunnel:
-            return LibboxNewStandaloneCommandClient()!
+            return newStandaloneCommandClient()!
         }
     }
 
     /// Returns a dedicated client owned by the caller, who is responsible for
     /// disconnecting it (e.g. the SSH terminal closes its client on session end).
-    public static func ownedStandaloneClient() throws -> LibboxCommandClient {
+    public static func ownedStandaloneClient() throws -> Libbox.CommandClient {
         if let server = remoteServer {
             return try newStandaloneClient(for: server)
         }
-        return LibboxNewStandaloneCommandClient()!
+        return newStandaloneCommandClient()!
     }
 
-    private static func newStandaloneClient(for server: RemoteServer) throws -> LibboxCommandClient {
-        var error: NSError?
-        let client = LibboxNewStandaloneRemoteCommandClient(libboxOptions(server), &error)
-        if let error {
-            throw error
-        }
-        return client!
+    private static func newStandaloneClient(for server: RemoteServer) throws -> Libbox.CommandClient {
+        try newStandaloneRemoteCommandClient(libboxOptions(server))!
     }
 }

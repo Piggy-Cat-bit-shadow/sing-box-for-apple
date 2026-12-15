@@ -5,7 +5,7 @@ import XCTest
 
 /// The tunnel-failure takeover rule (HK-P1-03).
 ///
-/// The defect these cover: the extension created a `LibboxCommandServer` and never attached a
+/// The defect these cover: the extension created a `CommandServer` and never attached a
 /// failure reporter, so the first unexpected engine exit only reached a Go log line and the
 /// NetworkExtension session stayed up, connected and carrying nothing. The rule has to forward
 /// that report to `cancelTunnelWithError` exactly once, and it has to keep the cases where

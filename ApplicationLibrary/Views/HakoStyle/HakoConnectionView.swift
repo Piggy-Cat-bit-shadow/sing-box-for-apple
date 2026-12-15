@@ -50,7 +50,7 @@ public struct HakoConnectionView: View {
     }
 
     public func formatInterval(_ createdAt: Date, _ closedAt: Date) -> String {
-        LibboxFormatDuration(Int64((closedAt.timeIntervalSince1970 - createdAt.timeIntervalSince1970) * 1000))
+        formatDuration(Int64((closedAt.timeIntervalSince1970 - createdAt.timeIntervalSince1970) * 1000))
     }
 
     @State private var alert: AlertState?
@@ -80,9 +80,11 @@ public struct HakoConnectionView: View {
         }
         .background {
             NavigationLink(isActive: $showDetails) {
-                ConnectionDetailsView(connection)
-
-
+                if let value = connection.value {
+                    ConnectionDetailsView(value)
+                } else {
+                    HakoConnectionFixtureDetailsView(connection: connection)
+                }
             } label: {
                 EmptyView()
             }
@@ -257,8 +259,8 @@ public struct HakoConnectionView: View {
     /// What it has cost, and when it started.
     private var metrics: [HakoMetricStack.Line] {
         var lines = [
-            HakoMetricStack.Line(symbol: "arrow.up", text: LibboxFormatBytes(connection.uploadTotal)),
-            HakoMetricStack.Line(symbol: "arrow.down", text: LibboxFormatBytes(connection.downloadTotal)),
+            HakoMetricStack.Line(symbol: "arrow.up", text: formatBytes(connection.uploadTotal)),
+            HakoMetricStack.Line(symbol: "arrow.down", text: formatBytes(connection.downloadTotal)),
         ]
         if let closedAt = connection.closedAt {
             lines.append(HakoMetricStack.Line(
@@ -268,7 +270,7 @@ public struct HakoConnectionView: View {
         } else {
             lines.append(HakoMetricStack.Line(
                 symbol: "speedometer",
-                text: "\(LibboxFormatBytes(connection.upload))/s"
+                text: "\(formatBytes(connection.upload))/s"
             ))
         }
         lines.append(HakoMetricStack.Line(symbol: "calendar", text: format(connection.createdAt)))
@@ -300,15 +302,15 @@ public struct HakoConnectionView: View {
 
                 HStack(alignment: .top, spacing: HakoTheme.Spacing.compact) {
                     VStack(alignment: .leading, spacing: HakoTheme.Spacing.tight) {
-                        Text(verbatim: "\u{2191} \(LibboxFormatBytes(connection.uploadTotal))")
-                        Text(verbatim: "\u{2193} \(LibboxFormatBytes(connection.downloadTotal))")
+                        Text(verbatim: "\u{2191} \(formatBytes(connection.uploadTotal))")
+                        Text(verbatim: "\u{2193} \(formatBytes(connection.downloadTotal))")
                     }
                     VStack(alignment: .leading, spacing: HakoTheme.Spacing.tight) {
                         Text(format(connection.createdAt))
                         if let closedAt = connection.closedAt {
                             Text(formatInterval(connection.createdAt, closedAt))
                         } else {
-                            Text(verbatim: "\(LibboxFormatBytes(connection.upload))/s")
+                            Text(verbatim: "\(formatBytes(connection.upload))/s")
                         }
                     }
                     Spacer(minLength: HakoTheme.Spacing.compact)
@@ -342,7 +344,7 @@ public struct HakoConnectionView: View {
 
     private nonisolated func closeConnection() async {
         do {
-            try await CommandTarget.standaloneClient().closeConnection(connection.id)
+            try CommandTarget.standaloneClient().closeConnection(connection.id)
         } catch {
             await MainActor.run {
                 alert = AlertState(action: "close connection", error: error)
@@ -363,5 +365,55 @@ private struct ConnectionRowCard: ViewModifier {
         case .groupedRow:
             content
         }
+    }
+}
+
+/// The details page for a row that came from the screenshot fixture rather than from the core.
+///
+/// A real row carries a `Libbox.Connection` value; the high-density fixture exists because that
+/// value cannot be constructed off-device, and the shared details page renders only real values.
+/// The fixture rows still speak the same `Connection` surface, so the page is drawn from it.
+private struct HakoConnectionFixtureDetailsView: View {
+    let connection: Connection
+
+    var body: some View {
+        FormView {
+            FormTextItem("State", connection.closedAt == nil ? "Active" : "Closed")
+            FormTextItem("Created At", connection.createdAt.myFormat)
+            if let closedAt = connection.closedAt {
+                FormTextItem("Closed At", closedAt.myFormat)
+            }
+            FormTextItem("Uplink", formatBytes(connection.uploadTotal))
+            FormTextItem("Downlink", formatBytes(connection.downloadTotal))
+            Section("Metadata") {
+                FormTextItem("Inbound", connection.inbound)
+                FormTextItem("Inbound Type", connection.inboundType)
+                FormTextItem("IP Version", "\(connection.ipVersion)")
+                FormTextItem("Network", connection.network.uppercased())
+                FormTextItem("Source", connection.source)
+                FormTextItem("Destination", connection.destination)
+                if !connection.domain.isEmpty {
+                    FormTextItem("Domain", connection.domain)
+                }
+                if !connection.protocolName.isEmpty {
+                    FormTextItem("Protocol", connection.protocolName)
+                }
+                if !connection.user.isEmpty {
+                    FormTextItem("User", connection.user)
+                }
+                if !connection.fromOutbound.isEmpty {
+                    FormTextItem("From Outbound", connection.fromOutbound)
+                }
+                if !connection.rule.isEmpty {
+                    FormTextItem("Match Rule", connection.rule)
+                }
+                FormTextItem("Outbound", connection.outbound)
+                FormTextItem("Outbound Type", connection.outboundType)
+                if connection.chain.count > 1 {
+                    FormTextItem("Chain", connection.chain.reversed().joined(separator: "/"))
+                }
+            }
+        }
+        .navigationTitle("Connection")
     }
 }

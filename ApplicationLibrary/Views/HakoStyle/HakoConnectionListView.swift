@@ -185,12 +185,12 @@ public struct HakoConnectionListView: View {
                     )
                     HakoSummaryMetric(
                         String(localized: "Uploaded"),
-                        value: LibboxFormatBytes(viewModel.dataModel.filteredConnections.reduce(0) { $0 + $1.uploadTotal }),
+                        value: formatBytes(viewModel.dataModel.filteredConnections.reduce(0) { $0 + $1.uploadTotal }),
                         symbol: "arrow.up"
                     )
                     HakoSummaryMetric(
                         String(localized: "Downloaded"),
-                        value: LibboxFormatBytes(viewModel.dataModel.filteredConnections.reduce(0) { $0 + $1.downloadTotal }),
+                        value: formatBytes(viewModel.dataModel.filteredConnections.reduce(0) { $0 + $1.downloadTotal }),
                         symbol: "arrow.down"
                     )
                 }

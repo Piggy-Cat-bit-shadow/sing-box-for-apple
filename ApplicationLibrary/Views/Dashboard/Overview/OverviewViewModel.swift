@@ -85,7 +85,7 @@ public final class OverviewViewModel: BaseViewModel {
         await SharedPreferences.systemProxyEnabled.set(enabled)
         do {
             if enabled {
-                guard let client = LibboxNewStandaloneCommandClient() else {
+                guard let client = newStandaloneCommandClient() else {
                     throw NSError(domain: "OverviewViewModel", code: 0, userInfo: [
                         NSLocalizedDescriptionKey: String(localized: "The command service is not available"),
                     ])
