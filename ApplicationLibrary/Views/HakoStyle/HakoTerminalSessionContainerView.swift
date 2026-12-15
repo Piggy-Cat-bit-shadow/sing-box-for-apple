@@ -17,6 +17,7 @@
     import GhosttyTerminal
 #endif
     import Library
+    import Perception
     import SwiftUI
 
 

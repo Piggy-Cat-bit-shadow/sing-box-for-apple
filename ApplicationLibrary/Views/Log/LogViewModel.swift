@@ -263,7 +263,6 @@ public class LogViewModel: ObservableObject {
         self.commandClient = commandClient
         self.searchText = searchText
         isSearching = !searchText.isEmpty
-        super.init()
         dataModel = LogDataModel(commandClient: commandClient, viewModel: self)
     }
 

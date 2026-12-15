@@ -19,6 +19,7 @@
 #if canImport(GhosttyTerminal)
     import GhosttyTerminal
     import Library
+    import Perception
     import SwiftUI
 
     @MainActor

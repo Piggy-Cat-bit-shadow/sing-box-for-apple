@@ -100,7 +100,7 @@ public struct HakoGroupHeaderView: View {
                 listViewModel.toggleExpand(groupTag: group.tag)
             }
 
-            .cardSegment(top: true, bottom: false)
+            .hakoCardSegment(top: true, bottom: false)
         }
     }
 }
@@ -143,7 +143,7 @@ public struct HakoGroupContentView: View {
         }
         .padding(EdgeInsets(top: 2, leading: 16, bottom: 14, trailing: 16))
         .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSegment(top: false, bottom: true)
+        .hakoCardSegment(top: false, bottom: true)
         }
     }
 

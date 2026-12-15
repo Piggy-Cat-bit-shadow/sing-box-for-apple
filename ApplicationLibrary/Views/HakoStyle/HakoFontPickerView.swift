@@ -17,6 +17,7 @@
 //
 #if !os(tvOS)
         import Library
+        import Perception
         import SwiftUI
         import UniformTypeIdentifiers
     #if canImport(UIKit)

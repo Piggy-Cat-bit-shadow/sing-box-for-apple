@@ -17,6 +17,7 @@
 //
 #if canImport(GhosttyTerminal)
         import GhosttyTheme
+        import Perception
         import SwiftUI
         public struct HakoThemePickerView: View {
             public enum HakoScheme: Sendable {

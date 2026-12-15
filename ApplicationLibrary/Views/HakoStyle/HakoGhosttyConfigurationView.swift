@@ -21,6 +21,7 @@
 //
 #if !os(tvOS)
         import Library
+        import Perception
         import SwiftUI
 
         public struct HakoGhosttyConfigurationView: View {
