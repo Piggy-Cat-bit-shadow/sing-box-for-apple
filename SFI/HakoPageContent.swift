@@ -48,13 +48,11 @@ import Library
 import NetworkExtension
 import SwiftUI
 
-private typealias Bindable = Perception.Bindable
-
 /// The phone presentation's page for a `NavigationPage`.
 struct HakoPageContent: View {
     @EnvironmentModel private var environments: ExtensionEnvironments
     let page: NavigationPage
-    @Bindable var dashboard: DashboardViewModel
+    @Perception.Bindable var dashboard: DashboardViewModel
     let cardConfiguration: DashboardCardConfiguration
 
     /// The stand-in the page reads before a tunnel exists.
