@@ -46,12 +46,25 @@ final class GroupActionStateTests: XCTestCase {
         XCTAssertNil(tracker.pendingRequest(for: "group"))
     }
 
-    func testExpandStreamConfirmationRemovesOnlyMatchingPendingValue() {
+    func testDoubleFailureRestoresLastServerConfirmedExpansion() {
+        var tracker = GroupExpandRequestTracker()
+        XCTAssertEqual(tracker.applyStream(groupTag: "group", isExpand: false), false)
+        let first = tracker.begin(groupTag: "group", isExpand: true)
+        let second = tracker.begin(groupTag: "group", isExpand: false)
+        XCTAssertFalse(tracker.fail(requestID: first, groupTag: "group"))
+        XCTAssertEqual(tracker.confirmedValue(for: "group"), false)
+        XCTAssertTrue(tracker.fail(requestID: second, groupTag: "group"))
+        XCTAssertEqual(tracker.confirmedValue(for: "group"), false,
+                       "both failed optimistic taps must return to the last server-confirmed state")
+    }
+
+    func testExpandStreamOverlaysPendingAndConfirmsMatchingValue() {
         var tracker = GroupExpandRequestTracker()
         _ = tracker.begin(groupTag: "group", isExpand: true)
-        XCTAssertFalse(tracker.confirmFromStream(groupTag: "group", isExpand: false))
+        XCTAssertEqual(tracker.applyStream(groupTag: "group", isExpand: false), true)
         XCTAssertNotNil(tracker.pendingRequest(for: "group"))
-        XCTAssertTrue(tracker.confirmFromStream(groupTag: "group", isExpand: true))
+        XCTAssertEqual(tracker.confirmedValue(for: "group"), false)
+        XCTAssertEqual(tracker.applyStream(groupTag: "group", isExpand: true), true)
         XCTAssertNil(tracker.pendingRequest(for: "group"))
     }
 }

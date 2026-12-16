@@ -201,8 +201,11 @@ def evaluate(root: str) -> tuple[list[str], list[str], list[str]]:
           and "GroupExpandRequestTracker" in shared["group_action_state"]
           and "guard token.generation == generation" in shared["group_action_state"]
           and "fail(requestID:" in shared["group_action_state"]
+          and "applyStream(groupTag:" in shared["group_action_state"]
+          and "confirmedValue(for groupTag:" in shared["group_action_state"]
           and "current.requestID == requestID" in shared["group_action_state"]
           and "begin(groupTag:" in shared["group_action_state"]
+          and "expandRequests.confirmedValue(for: tag) ?? previous" in shared["group_model"]
           and "searchCollapsedGroups" in src["group_view"]
           and "isMemberOnlyMatch" in src["group_view"]
           and "groupSearchText" in src["group_view"]
@@ -212,14 +215,15 @@ def evaluate(root: str) -> tuple[list[str], list[str], list[str]]:
     check("profile-import-lifetime",
           ".onAppear" in src["new_profile"]
           and ".onDisappear" in src["new_profile"]
-          and "if !viewModel.pickerPresented" in src["new_profile"]
-          and "ImportedFileStaging.removeStagedFile(at: viewModel.fileURL)" in src["new_profile"]
+          and "guard !viewModel.pickerPresented else { return }" in src["new_profile"]
+          and "let stagedURL = viewModel.fileURL" in src["new_profile"]
+          and "ImportedFileStaging.removeStagedFile(at: stagedURL)" in src["new_profile"]
           and "stagingGeneration &+= 1" in src["new_profile"]
           and "Task.isCancelled, isViewVisible, generation == stagingGeneration" in src["new_profile"]
-          and "ImportedFileStaging.removeStagedFile(at: stagedURL)" in src["new_profile"]
+          and "while viewModel.isSaving" in src["new_profile"]
           and "let previous = viewModel.fileURL" in src["new_profile"]
           and "ImportedFileStaging.removeStagedFile(at: previous)" in src["new_profile"],
-          "manual-create JSON staging is cleaned on exit and when staging finishes after exit")
+          "manual-create JSON staging is cleaned on exit, after a running save finishes, and when staging finishes after exit")
     check("report-hang",
           "var kind: String? = nil" in src["report_shared"]
           and "CrashReportMetadata.hangKind" in src["report_shared"]

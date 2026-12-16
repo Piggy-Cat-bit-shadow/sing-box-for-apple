@@ -82,6 +82,7 @@ public struct GroupExpandPending: Equatable, Sendable {
 /// failure would otherwise look like the third request and clear/rollback the wrong operation.
 public struct GroupExpandRequestTracker: Equatable, Sendable {
     private var pending: [String: GroupExpandPending] = [:]
+    private var confirmed: [String: Bool] = [:]
     private var nextRequestID: UInt64 = 0
 
     public init() {}
@@ -96,13 +97,22 @@ public struct GroupExpandRequestTracker: Equatable, Sendable {
         return nextRequestID
     }
 
-    /// Returns true when the stream value confirms the currently pending operation.
-    public mutating func confirmFromStream(groupTag: String, isExpand: Bool) -> Bool {
-        guard let current = pending[groupTag], current.isExpand == isExpand else {
-            return false
+    /// Applies a server snapshot. The snapshot updates the last confirmed value; a different
+    /// pending operation stays overlaid on screen. Returns the value the row should show.
+    public mutating func applyStream(groupTag: String, isExpand: Bool) -> Bool {
+        confirmed[groupTag] = isExpand
+        if let current = pending[groupTag], current.isExpand != isExpand {
+            return current.isExpand
         }
-        pending.removeValue(forKey: groupTag)
-        return true
+        if pending[groupTag] != nil {
+            pending.removeValue(forKey: groupTag)
+        }
+        return isExpand
+    }
+
+    /// The last value the daemon actually reported for this group.
+    public func confirmedValue(for groupTag: String) -> Bool? {
+        confirmed[groupTag]
     }
 
     /// Returns true only when `requestID` still owns this group; the caller may then roll back.
@@ -116,6 +126,7 @@ public struct GroupExpandRequestTracker: Equatable, Sendable {
 
     public mutating func clearForNewConnection() {
         pending.removeAll()
+        confirmed.removeAll()
         // Keep nextRequestID monotonic so a cancelled request cannot be mistaken for a new one.
     }
 }

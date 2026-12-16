@@ -217,8 +217,20 @@ public struct HakoNewProfileView: View {
                     stagingGeneration &+= 1
                     stagingTask?.cancel()
                     stagingTask = nil
-                    if !viewModel.pickerPresented {
-                        ImportedFileStaging.removeStagedFile(at: viewModel.fileURL)
+                    guard !viewModel.pickerPresented else { return }
+                    let stagedURL = viewModel.fileURL
+                    if viewModel.isSaving {
+                        // A save may still be waiting on its database query before it reads
+                        // `stagedURL`. Keep the copy until the save task has finished its read
+                        // (and the rest of createProfile), rather than racing it on exit.
+                        Task { @MainActor in
+                            while viewModel.isSaving {
+                                try? await Task.sleep(nanoseconds: 50_000_000)
+                            }
+                            ImportedFileStaging.removeStagedFile(at: stagedURL)
+                        }
+                    } else {
+                        ImportedFileStaging.removeStagedFile(at: stagedURL)
                     }
                 }
                 .onChangeCompat(of: viewModel.createSucceeded) { newValue in

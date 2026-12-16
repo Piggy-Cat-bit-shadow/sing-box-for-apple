@@ -46,7 +46,9 @@ def main() -> int:
         ("group-selection-state", "group_model", "confirmedSelections", "pendingSelections"),
         ("latency-generation", "group_action_state", "guard token.generation == generation", "guard true"),
         ("expand-request-identity", "group_action_state", "current.requestID == requestID", "current.requestID != requestID"),
-        ("profile-exit-cleanup", "new_profile", "ImportedFileStaging.removeStagedFile(at: viewModel.fileURL)", "ImportedFileStaging.removeStagedFile(at: nil)"),
+        ("expand-confirmed-rollback", "group_model", "expandRequests.confirmedValue(for: tag) ?? previous", "previous"),
+        ("profile-exit-cleanup", "new_profile", "guard !viewModel.pickerPresented else { return }", "guard true else { return }"),
+        ("profile-save-exit-race", "new_profile", "while viewModel.isSaving", "if false"),
         ("report-hang", "crash_list", "kind: report.kind", "kind: nil"),
     ]
     failures: list[str] = []

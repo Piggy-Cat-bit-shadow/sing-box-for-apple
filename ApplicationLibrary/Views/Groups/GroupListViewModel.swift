@@ -64,13 +64,10 @@ public class GroupListViewModel: BaseViewModel {
                     newGroups[index].selected = pending.outboundTag
                 }
             }
-            if let pendingExpand = expandRequests.pendingRequest(for: tag) {
-                if newGroups[index].isExpand == pendingExpand.isExpand {
-                    _ = expandRequests.confirmFromStream(groupTag: tag, isExpand: pendingExpand.isExpand)
-                } else {
-                    newGroups[index].isExpand = pendingExpand.isExpand
-                }
-            }
+            newGroups[index].isExpand = expandRequests.applyStream(
+                groupTag: tag,
+                isExpand: newGroups[index].isExpand
+            )
         }
         if newGroups != groups {
             groups = newGroups
@@ -189,7 +186,7 @@ public class GroupListViewModel: BaseViewModel {
             await MainActor.run {
                 if expandRequests.fail(requestID: requestID, groupTag: tag) {
                     if let index = groups.firstIndex(where: { $0.tag == tag }) {
-                        groups[index].isExpand = previous
+                        groups[index].isExpand = expandRequests.confirmedValue(for: tag) ?? previous
                     }
                 }
                 alert = AlertState(action: "update group expansion", error: error)
