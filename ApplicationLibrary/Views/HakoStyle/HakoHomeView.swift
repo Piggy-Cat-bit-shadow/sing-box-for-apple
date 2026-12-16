@@ -599,15 +599,24 @@ public struct HakoHomeView: View {
     }
 
     private var uploadCard: some View {
-        UploadTrafficCard()
-            .environmentModel(environments.commandClient)
-            .frame(maxWidth: .infinity, alignment: .top)
+        // Upstream's grouped-card dashboard moved the surface out of the shared card
+        // body and into `DashboardCardGrid`. This page pairs its own cards and must
+        // keep the phone's frozen card chrome, so restore the wrapper here rather
+        // than changing the shared card (or letting the Hako card lose its fill and
+        // inset). This is the same wrapper the shared card carried at 0.1.62.
+        DashboardCardView(title: "") {
+            UploadTrafficCard()
+        }
+        .environmentModel(environments.commandClient)
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 
     private var downloadCard: some View {
-        DownloadTrafficCard()
-            .environmentModel(environments.commandClient)
-            .frame(maxWidth: .infinity, alignment: .top)
+        DashboardCardView(title: "") {
+            DownloadTrafficCard()
+        }
+        .environmentModel(environments.commandClient)
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 
     /// The kernel's own figures, under one heading rather than as the page's skeleton.
@@ -633,17 +642,21 @@ public struct HakoHomeView: View {
     }
 
     private var statusCard: some View {
-        StatusCard()
-            .environmentModel(environments.commandClient)
-            .dashboardCardSurface(Self.phonePairSurface)
-            .frame(maxWidth: .infinity, alignment: .top)
+        DashboardCardView(title: "") {
+            StatusCard()
+        }
+        .environmentModel(environments.commandClient)
+        .dashboardCardSurface(Self.phonePairSurface)
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 
     private var connectionsCard: some View {
-        ConnectionsCard()
-            .environmentModel(environments.commandClient)
-            .dashboardCardSurface(Self.phonePairSurface)
-            .frame(maxWidth: .infinity, alignment: .top)
+        DashboardCardView(title: "") {
+            ConnectionsCard()
+        }
+        .environmentModel(environments.commandClient)
+        .dashboardCardSurface(Self.phonePairSurface)
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 
     /// The tone the status/connections pair is drawn on.
