@@ -166,6 +166,16 @@ struct HakoPhoneRootView: View {
         }
     }
 
+    /// A remote-profile import confirmation from `GlobalChecksModifier`, presented by the phone
+    /// root. The shared `DashboardView` presented it on iPad/Mac; the phone path had no consumer,
+    /// so the confirmed import was silently dropped.
+    private var pendingRemoteImport: Binding<ImportRemoteProfileRequest?> {
+        Binding(
+            get: { environments.pendingImportRemoteProfile },
+            set: { environments.pendingImportRemoteProfile = $0 }
+        )
+    }
+
     private var mainBody: some View {
         shell
             .onAppear {
@@ -183,6 +193,9 @@ struct HakoPhoneRootView: View {
                 dashboard.setEnvironments(environments)
                 Task { await dashboard.reload() }
                 Task { await cardConfiguration.reload() }
+                if environments.extensionProfile?.status.isConnected == true {
+                    Task { await dashboard.reloadSystemProxy() }
+                }
             }
             // The configuration list is read by `DashboardViewModel`, and when that read throws it
             // records the failure on its own `alert`. The iPad presents that alert (`DashboardView:26`);
@@ -210,6 +223,12 @@ struct HakoPhoneRootView: View {
             }
             .sheet(isPresented: $showConnections) {
                 HakoConnectionsSheetContent()
+            }
+            .sheet(item: pendingRemoteImport, onDismiss: {
+                environments.profileUpdate.send()
+            }) { request in
+                HakoImportRemoteProfileSheet(request)
+                    .environmentModel(environments)
             }
             .onReceive(environments.profileUpdate) { _ in
                 Task {
@@ -247,6 +266,7 @@ struct HakoPhoneRootView: View {
                     // opening, and that is exactly when the groups arrive.
                     if profile?.status.isConnected == true {
                         environments.connect()
+                        await dashboard.reloadSystemProxy()
                     }
                 }
             }

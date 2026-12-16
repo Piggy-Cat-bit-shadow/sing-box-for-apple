@@ -196,7 +196,9 @@ public struct HakoAppView: View {
             // a first-level row. The container this page uses is shared with pages that are
             // frozen, so the metric is asked for here, on the page, rather than in the container.
             .environment(\.hakoCompactRows, true)
-            .sheet(isPresented: $showCardManagement, content: {
+            .sheet(isPresented: $showCardManagement, onDismiss: {
+                environments.profileUpdate.send()
+            }, content: {
                 if #available(iOS 16.0, *) {
                     CardManagementSheet().presentationDetents([.large]).presentationDragIndicator(.visible)
                 } else {

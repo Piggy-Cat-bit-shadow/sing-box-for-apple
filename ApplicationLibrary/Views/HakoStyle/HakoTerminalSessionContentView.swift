@@ -29,17 +29,13 @@
         var isActive: Bool = true
         var onCloseSession: (() -> Void)?
         @Environment(\.dismiss) private var dismiss
+        @Environment(\.colorScheme) private var colorScheme
 
         var body: some View {
             WithPerceptionTracking {
             ZStack {
-                #if os(iOS)
-                    Color(uiColor: .systemBackground)
-                        .ignoresSafeArea()
-                #elseif os(macOS)
-                    Color(nsColor: .windowBackgroundColor)
-                        .ignoresSafeArea()
-                #endif
+                backgroundColor
+                    .ignoresSafeArea()
                 if let terminalState = viewModel.terminalState {
                     TailsshTerminalSurfaceView(
                         state: terminalState,
@@ -48,8 +44,9 @@
                     )
                     .opacity(viewModel.hasReceivedOutput ? 1 : 0)
                 }
-                if case .connecting = viewModel.phase {
-                    VStack(spacing: 16) {
+                Group {
+                    if viewModel.phase == .connecting || (viewModel.phase == .running && !viewModel.hasReceivedOutput) {
+                        VStack(spacing: 16) {
                         ProgressView()
                             .controlSize(.large)
                         if let banner = viewModel.authBanner, !banner.isEmpty {
@@ -63,8 +60,8 @@
                                 .frame(maxWidth: 480)
                                 .textSelection(.enabled)
                         }
-                    }
-                } else if case let .finished(reason) = viewModel.phase {
+                        }
+                    } else if case let .finished(reason) = viewModel.phase {
                     VStack {
                         Spacer()
                         if let banner = viewModel.authBanner, !banner.isEmpty {
@@ -98,8 +95,29 @@
                         .padding()
                     }
                 }
+                }
+                .environment(\.colorScheme, overlayColorScheme)
             }
             }
+        }
+
+        private var backgroundColor: Color {
+            if let terminalColor = viewModel.backgroundColor {
+                return Color(terminalColor)
+            }
+            #if os(iOS)
+                return Color(uiColor: .systemBackground)
+            #else
+                return Color(nsColor: .windowBackgroundColor)
+            #endif
+        }
+
+        private var overlayColorScheme: ColorScheme {
+            guard let terminalColor = viewModel.backgroundColor else {
+                return colorScheme
+            }
+            let luminance = 0.2126 * Double(terminalColor.red) + 0.7152 * Double(terminalColor.green) + 0.0722 * Double(terminalColor.blue)
+            return luminance < 128 ? .dark : .light
         }
 
         var displayedTitle: String {

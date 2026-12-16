@@ -56,6 +56,7 @@ public struct HakoGroupListView: View {
     @EnvironmentModel private var environments: ExtensionEnvironments
     @StateModel private var viewModel = GroupListViewModel()
     @State private var searchText = ""
+    @State private var searchCollapsedGroups: Set<String> = []
 
     public init() {}
 
@@ -65,11 +66,27 @@ public struct HakoGroupListView: View {
             .environmentModel(viewModel)
             .alert($viewModel.alert)
             .onAppear {
+                if !environments.groupSearchText.isEmpty {
+                    searchText = environments.groupSearchText
+                }
                 viewModel.connect()
+            }
+            .onDisappear {
+                environments.groupSearchText = searchText
+            }
+            .onChangeCompat(of: searchText) { _ in
+                searchCollapsedGroups.removeAll()
             }
             .task {
                 for await groups in Perceptions({ environments.commandClient.groups }) {
                     viewModel.setGroups(groups)
+                }
+            }
+            .task {
+                for await connected in Perceptions({ environments.commandClient.isConnected }) {
+                    if !connected && !Variant.screenshotMode {
+                        viewModel.markServiceDisconnected()
+                    }
                 }
             }
         }
@@ -133,8 +150,22 @@ public struct HakoGroupListView: View {
                         : String(localized: "Expand all groups")
                 ) {
                     let expanded = !allExpanded
-                    for group in viewModel.groups where group.isExpand != expanded {
-                        viewModel.toggleExpand(groupTag: group.tag)
+                    if normalizedSearchQuery.isEmpty {
+                        for group in viewModel.groups where group.isExpand != expanded {
+                            viewModel.toggleExpand(groupTag: group.tag)
+                        }
+                    } else {
+                        for group in filteredGroups where group.isExpand != expanded {
+                            if isMemberOnlyMatch(group) {
+                                if expanded {
+                                    searchCollapsedGroups.remove(group.tag)
+                                } else {
+                                    searchCollapsedGroups.insert(group.tag)
+                                }
+                            } else {
+                                viewModel.toggleExpand(groupTag: group.tag)
+                            }
+                        }
                     }
                 }
             }
@@ -142,7 +173,7 @@ public struct HakoGroupListView: View {
     }
 
     private var allExpanded: Bool {
-        !viewModel.groups.isEmpty && viewModel.groups.allSatisfy(\.isExpand)
+        !filteredGroups.isEmpty && filteredGroups.allSatisfy(\.isExpand)
     }
 
     // MARK: - Content
@@ -208,7 +239,17 @@ public struct HakoGroupListView: View {
                     isTesting: viewModel.testingGroups.contains(group.tag),
                     isSelectable: group.selectable,
                     onToggle: {
-                        viewModel.toggleExpand(groupTag: group.tag)
+                        if isMemberOnlyMatch(group) {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                if searchCollapsedGroups.contains(group.tag) {
+                                    searchCollapsedGroups.remove(group.tag)
+                                } else {
+                                    searchCollapsedGroups.insert(group.tag)
+                                }
+                            }
+                        } else {
+                            viewModel.toggleExpand(groupTag: group.tag)
+                        }
                     },
                     onTest: {
                         viewModel.performGroupURLTest(group.tag)
@@ -262,7 +303,7 @@ public struct HakoGroupListView: View {
     /// core reported, and a selection made while a filter is applied has to reach the
     /// real group.
     private var filteredGroups: [OutboundGroup] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let query = normalizedSearchQuery
         guard !query.isEmpty else {
             return viewModel.groups
         }
@@ -276,9 +317,20 @@ public struct HakoGroupListView: View {
             guard !members.isEmpty else { return nil }
             var matched = group
             matched.items = members
-            matched.isExpand = true
+            matched.isExpand = !searchCollapsedGroups.contains(group.tag)
             return matched
         }
+    }
+
+    private var normalizedSearchQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// A group included only because a member matched the search. Its displayed copy is expanded
+    /// for the match, so its disclosure control must not mutate the real group's expansion.
+    private func isMemberOnlyMatch(_ group: OutboundGroup) -> Bool {
+        let query = normalizedSearchQuery
+        return !query.isEmpty && !group.tag.lowercased().contains(query)
     }
 
     // MARK: - The focus platform

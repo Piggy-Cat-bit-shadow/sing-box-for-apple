@@ -1935,7 +1935,7 @@ REVIEWED_UPSTREAM_MODIFICATIONS = {
     ".gitignore":
         "`__pycache__/` and `*.pyc`, for the two Python scripts under scripts/dev",
     "ApplicationLibrary/Views/Connections/ConnectionListViewModel.swift":
-        "TWO CHANGES. (1) BEHAVIOUR FIX, cross-platform: the `commandClient.$isConnected` sink that "
+        "THREE CHANGES. (1) BEHAVIOUR FIX, cross-platform: the `commandClient.$isConnected` sink that "
         "calls `finishLoading()` when the command client is not connected. `isLoading` starts true and only a "
         "delivered connection list cleared it, so with the tunnel stopped - no client, nothing to "
         "deliver - the Activity page showed a spinner for as long as it was open and its own empty state "
@@ -1946,7 +1946,9 @@ REVIEWED_UPSTREAM_MODIFICATIONS = {
         "`activity` hook in `connect()`, ported from `hako-ui` where the integration dropped it. "
         "`Connection` is byte-identical across the two branches, so the port is exact. Reachable "
         "only under `Variant.screenshotMode` **and** `Variant.uiTestFixtureState == \"activity\"`; a "
-        "production launch takes neither and the production path is untouched",
+        "production launch takes neither. (3) BEHAVIOUR FIX: `markServiceDisconnected()` clears the "
+        "snapshot and leaves loading when the phone's Activity page observes the command client "
+        "disconnect, so stale rows do not stay behind after a tunnel stop; only the phone calls it",
     "Localizable.xcstrings":
         "one String Catalog entry for the phone's remaining-quota row (`%@ left`)",
     "Library/Database/Database.swift":
@@ -1964,8 +1966,11 @@ REVIEWED_UPSTREAM_MODIFICATIONS = {
     "Library/Network/ScreenStateObserver.swift":
         "a failed notify read must not publish an unlock (upstream defect, see the commit)",
     "ApplicationLibrary/Views/Groups/GroupListViewModel.swift":
-        "`testingItems`, the per-member half of a group latency sweep, which the phone's "
-        "Proxies page reads to put a spinner on each row being measured; additive only",
+        "BEHAVIOUR FIXES exposed by the phone's Proxies page, all additive: `testingItems` and "
+        "reference-counted latency-test bookkeeping, restore the previous selection/expansion when "
+        "the daemon rejects or fails a request, and `markServiceDisconnected()` drops stale groups "
+        "and in-flight work when the service goes away. The shared models keep their existing "
+        "public surface; the phone is the only caller of the disconnect reset",
     "sing-box.xcodeproj/project.pbxproj":
         "`CFBundleDisplayName` for the SFI and SFM app targets",
 
@@ -2014,12 +2019,20 @@ REVIEWED_UPSTREAM_MODIFICATIONS = {
     "Library/Shared/PowerReportManager.swift":
         "FIXTURE ONLY: the same seed and marker filter as the out-of-memory manager",
     "Library/Network/ExtensionEnvironments.swift":
-        "FIXTURE ONLY, two additions. The mock tunnel profile goes through "
+        "Three additions. Two are FIXTURE ONLY: the mock tunnel profile goes through "
         "`Variant.usesMockTunnelProfile`, so a UI test can ask for `notInstalled`; and the new "
         "`profileLoadFailure` property is the state the phone page has always read and nothing ever "
         "set, which the `profileError` fixture now populates. `reload()` still discards the real "
         "reason (`try?`), so a production launch sets neither and takes the branch it always took. "
+        "The third is the phone Proxies page's persisted search string, `groupSearchText`, matching "
+        "the existing `connectionSearchText` and `logSearchText` fields. "
         "See docs/SNAPSHOT-FIXTURE-CONTRACT.md",
+    "ApplicationLibrary/Views/Tools/TaildropView.swift":
+        "BEHAVIOUR FIX, cross-platform: `inbox.alert` and the view's own `alert` were two `.alert` "
+        "modifiers on the same view, so SwiftUI kept only the outer one and inbox failures (cancel, "
+        "delete, receive errors) never presented. Fold both into the single `pageAlert` binding the "
+        "Hako copy already uses, and let the failed-send queue advance after either alert clears. "
+        "This also repairs the normal phone route, which reaches this shared view",
     "Library/Shared/Variant.swift":
         "FIXTURE ONLY: `uiTestFixtureState` and `usesMockTunnelProfile`, each requiring `-ui_testing` "
         "**and** `SCREENSHOT_STATE` together. A production launch carries neither and reads `nil`; "

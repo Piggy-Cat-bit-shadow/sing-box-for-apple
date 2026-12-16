@@ -127,12 +127,12 @@ import UniformTypeIdentifiers
                 .onChangeCompat(of: failedSessions.map(\.id)) { _ in
                     presentNextFailedSession()
                 }
-                .onChangeCompat(of: alert == nil) { alertDismissed in
+                .onChangeCompat(of: pageAlert.wrappedValue == nil) { alertDismissed in
                     if alertDismissed {
                         presentNextFailedSession()
                     }
                 }
-                .alert($inbox.alert)
+                .alert(pageAlert)
                 .fileExporter(
                     isPresented: $exporterPresented,
                     document: exportDocument,
@@ -163,7 +163,6 @@ import UniformTypeIdentifiers
                 #elseif os(macOS)
                 .background(SharingServicePicker($sharePresented, $alert, $shareItemURL))
                 #endif
-                .alert($alert)
             }
         }
 
@@ -172,12 +171,23 @@ import UniformTypeIdentifiers
         }
 
         private func presentNextFailedSession() {
-            guard alert == nil, let session = failedSessions.first, let message = session.errorMessage else { return }
+            guard alert == nil, inbox.alert == nil, let session = failedSessions.first, let message = session.errorMessage else { return }
             var state = AlertState(errorMessage: message)
             state.onDismiss = {
                 sendManager.cancel(sessionID: session.id)
             }
             alert = state
+        }
+
+        private var pageAlert: Binding<AlertState?> {
+            Binding(
+                get: { alert ?? inbox.alert },
+                set: { newValue in
+                    guard newValue == nil else { return }
+                    alert = nil
+                    inbox.alert = nil
+                }
+            )
         }
 
         private func fileRow(_ file: TaildropFileData) -> some View {

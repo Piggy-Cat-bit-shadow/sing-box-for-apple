@@ -86,9 +86,9 @@
             /// presentation the chain can make is what restores them; it is the shape the phone's
             /// Home page and root view already use for their two sources.
             ///
-            /// This is the one behaviour in this file that deliberately differs from
-            /// `ApplicationLibrary/Views/Tools/TaildropView.swift`: the phone's copy is the one
-            /// this client shows, and upstream's file stays upstream's.
+            /// The shared `ApplicationLibrary/Views/Tools/TaildropView.swift` now carries the same
+            /// fold, because the normal phone route (Tools -> Tailscale endpoint) constructs that
+            /// shared view rather than this copy; this file keeps the phone's own styling.
             private var pageAlert: Binding<AlertState?> {
                 Binding(
                     get: { alert ?? inbox.alert },
@@ -177,7 +177,7 @@
                 .onChangeCompat(of: failedSessions.map(\.id)) { _ in
                     presentNextFailedSession()
                 }
-                .onChangeCompat(of: alert == nil) { alertDismissed in
+                .onChangeCompat(of: pageAlert.wrappedValue == nil) { alertDismissed in
                     if alertDismissed {
                         presentNextFailedSession()
                     }
@@ -226,7 +226,7 @@
             }
 
             private func presentNextFailedSession() {
-                guard alert == nil else { return }
+                guard alert == nil, inbox.alert == nil else { return }
                 guard let session = failedSessions.first, let message = session.errorMessage else { return }
                 var state = AlertState(errorMessage: message)
                 state.onDismiss = {

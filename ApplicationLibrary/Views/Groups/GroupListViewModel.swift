@@ -16,6 +16,15 @@ public class GroupListViewModel: BaseViewModel {
     public var testingItems: Set<String> = []
 
     @PerceptionIgnored private var pendingExpands: [String: Bool] = [:]
+    /// The last selection the daemon or a read-back actually confirmed, per group. An optimistic
+    /// tap overlays the row, but a rejected or failed attempt must restore this confirmed value,
+    /// not an earlier optimistic tap.
+    @PerceptionIgnored private var confirmedSelections: [String: String] = [:]
+    /// In-flight latency tests per group/member. Heat-map rows can overlap a group sweep and
+    /// individual tests can overlap each other, so a plain Set removed the spinner when the first
+    /// of two overlapping tests finished.
+    @PerceptionIgnored private var testingGroupCounts: [String: Int] = [:]
+    @PerceptionIgnored private var testingItemCounts: [String: Int] = [:]
     /// The latest selection attempt per group.
     ///
     /// A group tag could not tell two attempts apart: `pendingSelections[groupTag]` was overwritten
@@ -46,6 +55,7 @@ public class GroupListViewModel: BaseViewModel {
         guard var newGroups else { return }
         for index in newGroups.indices {
             let tag = newGroups[index].tag
+            confirmedSelections[tag] = newGroups[index].selected
             if let pending = selectionLedger.pendingSelection(for: tag) {
                 if newGroups[index].selected == pending.outboundTag {
                     _ = selectionLedger.confirmFromStream(groupTag: tag, selectedTag: pending.outboundTag)
@@ -121,16 +131,21 @@ public class GroupListViewModel: BaseViewModel {
         case let .applied(outboundTag, _, _):
             // The row shows what the group HOLDS, not what was requested: the daemon may have
             // applied a different member (a hard switch, or a group that refused the member).
+            confirmedSelections[request.groupTag] = outboundTag
             if let index = groups.firstIndex(where: { $0.tag == request.groupTag }) {
                 groups[index].selected = outboundTag
             }
-        case .ignoredOlderRequest, .ignoredOlderRevision:
+        case .ignoredOlderRequest:
             // A newer tap already owns this group. Applying this answer is exactly the defect
             // the request identity exists to remove.
             break
+        case .ignoredOlderRevision:
+            restoreConfirmedSelection(for: request.groupTag)
         case let .unconfirmed(reason):
+            restoreConfirmedSelection(for: request.groupTag)
             alert = AlertState(action: "select outbound", error: SelectionOrderingFailure(reason))
         case let .failed(reason):
+            restoreConfirmedSelection(for: request.groupTag)
             alert = AlertState(action: "select outbound", error: SelectionOrderingFailure(reason))
         }
     }
@@ -139,54 +154,115 @@ public class GroupListViewModel: BaseViewModel {
         selectionTasks[request.groupTag] = nil
         switch selectionLedger.fail(request, reason: message) {
         case let .failed(reason):
+            restoreConfirmedSelection(for: request.groupTag)
             alert = AlertState(action: "select outbound", error: SelectionOrderingFailure(reason))
         case .applied, .ignoredOlderRequest, .ignoredOlderRevision, .unconfirmed:
             break
         }
     }
 
+    private func restoreConfirmedSelection(for groupTag: String) {
+        // A mismatched read-back leaves the ledger's attempt pending on purpose; keep the
+        // optimistic row until that attempt is actually answered or fails.
+        guard selectionLedger.pendingSelection(for: groupTag) == nil else { return }
+        guard let confirmed = confirmedSelections[groupTag] else { return }
+        if let index = groups.firstIndex(where: { $0.tag == groupTag }) {
+            groups[index].selected = confirmed
+        }
+    }
+
     public func toggleExpand(groupTag: String) {
         guard let index = groups.firstIndex(where: { $0.tag == groupTag }) else { return }
+        let previous = groups[index].isExpand
         withAnimation(.easeInOut(duration: 0.25)) {
             groups[index].isExpand.toggle()
         }
         let isExpand = groups[index].isExpand
         pendingExpands[groupTag] = isExpand
         Task {
-            await setGroupExpand(tag: groupTag, isExpand: isExpand)
+            await setGroupExpand(tag: groupTag, isExpand: isExpand, previous: previous)
         }
     }
 
-    private nonisolated func setGroupExpand(tag: String, isExpand: Bool) async {
+    private nonisolated func setGroupExpand(tag: String, isExpand: Bool, previous: Bool) async {
         do {
             try CommandTarget.standaloneClient().setGroupExpand(tag, isExpand)
         } catch {
             await MainActor.run {
+                if pendingExpands[tag] == isExpand {
+                    pendingExpands.removeValue(forKey: tag)
+                    if let index = groups.firstIndex(where: { $0.tag == tag }) {
+                        groups[index].isExpand = previous
+                    }
+                }
                 alert = AlertState(action: "update group expansion", error: error)
             }
         }
     }
 
+    /// The command client is gone (tunnel stopped or connection lost). Drop the live snapshot
+    /// and in-flight state so the page and Home's shortcut do not keep showing dead data.
+    public func markServiceDisconnected() {
+        groups = []
+        testingGroups.removeAll()
+        testingItems.removeAll()
+        testingGroupCounts.removeAll()
+        testingItemCounts.removeAll()
+        pendingExpands.removeAll()
+        confirmedSelections.removeAll()
+        for task in selectionTasks.values {
+            task.cancel()
+        }
+        selectionTasks.removeAll()
+        selectionLedger.resetForNewConnection()
+        isLoading = false
+    }
+
     public func performGroupURLTest(_ groupTag: String) {
+        testingGroupCounts[groupTag, default: 0] += 1
         testingGroups.insert(groupTag)
         // A group test measures every member, so the members are marked as well: the header alone
         // cannot show which of a hundred and thirty-seven rows is being worked through. The set is
         // captured before the task starts so the same members are cleared even if the group's list
         // changes while the sweep is running.
         let members = groups.first { $0.tag == groupTag }?.items.map(\.tag) ?? []
-        testingItems.formUnion(members)
+        for member in members {
+            testingItemCounts[member, default: 0] += 1
+            testingItems.insert(member)
+        }
         Task {
             await doURLTest(tag: groupTag)
-            testingGroups.remove(groupTag)
-            testingItems.subtract(members)
+            let groupRemaining = (testingGroupCounts[groupTag] ?? 0) - 1
+            if groupRemaining <= 0 {
+                testingGroupCounts.removeValue(forKey: groupTag)
+                testingGroups.remove(groupTag)
+            } else {
+                testingGroupCounts[groupTag] = groupRemaining
+            }
+            for member in members {
+                let remaining = (testingItemCounts[member] ?? 0) - 1
+                if remaining <= 0 {
+                    testingItemCounts.removeValue(forKey: member)
+                    testingItems.remove(member)
+                } else {
+                    testingItemCounts[member] = remaining
+                }
+            }
         }
     }
 
     public func performURLTest(_ tag: String) {
+        testingItemCounts[tag, default: 0] += 1
         testingItems.insert(tag)
         Task {
             await doURLTest(tag: tag)
-            testingItems.remove(tag)
+            let remaining = (testingItemCounts[tag] ?? 0) - 1
+            if remaining <= 0 {
+                testingItemCounts.removeValue(forKey: tag)
+                testingItems.remove(tag)
+            } else {
+                testingItemCounts[tag] = remaining
+            }
         }
     }
 

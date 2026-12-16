@@ -58,6 +58,13 @@ public struct HakoConnectionListView: View {
                 .task {
                     await viewModel.dataModel.observe()
                 }
+                .task {
+                    for await connected in Perceptions({ viewModel.commandClient.isConnected }) {
+                        if !connected && !Variant.screenshotMode {
+                            viewModel.dataModel.markServiceDisconnected()
+                        }
+                    }
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 .background(HakoProductPalette.system.canvas)
         #else
@@ -101,9 +108,16 @@ public struct HakoConnectionListView: View {
             // publishes rows) in `observe()`. Upstream's `ConnectionListView` wires that task in
             // `.task`; this ported copy dropped it, so the Activity sheet showed the spinner
             // forever even while the command client was connected.
-            .task {
-                await viewModel.dataModel.observe()
-            }
+                .task {
+                    await viewModel.dataModel.observe()
+                }
+                .task {
+                    for await connected in Perceptions({ viewModel.commandClient.isConnected }) {
+                        if !connected && !Variant.screenshotMode {
+                            viewModel.dataModel.markServiceDisconnected()
+                        }
+                    }
+                }
         #endif
         }
     }
@@ -155,7 +169,6 @@ public struct HakoConnectionListView: View {
                 } label: {
                     Label("Close All Connections", systemImage: "xmark.circle")
                 }
-                .disabled(viewModel.dataModel.filteredConnections.isEmpty)
             } label: {
                 Label("Filter and sort", systemImage: "line.3.horizontal.decrease.circle")
                     .labelStyle(.iconOnly)

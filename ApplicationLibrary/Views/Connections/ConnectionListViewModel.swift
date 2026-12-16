@@ -31,6 +31,14 @@ public class ConnectionDataModel {
         }
     }
 
+    /// The command client is gone (tunnel stopped or connection lost). Clear the snapshot and
+    /// leave the loading state so the page does not show a permanent spinner or stale live rows.
+    func markServiceDisconnected() {
+        connectionsByID.removeAll()
+        filteredConnections = []
+        isLoading = false
+    }
+
     // Ported from `hako-ui`'s `ConnectionListViewModel`, where the integration left it behind.
     /// The manual's high-density cases, as display rows.
     func seedDataDensityFixture() {

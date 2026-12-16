@@ -53,12 +53,6 @@ public struct HakoOnDemandRulesView: View {
     @State private var isAddingRule = false
     @State private var loadTask: Task<Void, Never>?
 
-        // The original's own condition: `EditMode` and the `.environment(\.editMode,)` that reads
-        // this are iOS-only, and both sit inside `#if os(iOS)` there (its lines 69-71 and 99-108).
-        #if os(iOS)
-        @State private var editMode: EditMode = .inactive
-        #endif
-
     public init() {}
 
     /// The page the manual names as the golden sample for every other settings page.
@@ -121,6 +115,11 @@ public struct HakoOnDemandRulesView: View {
                     Task {
                         await saveRules()
                     }
+                }
+            } onDelete: {
+                rules.removeAll { $0.id == rule.id }
+                Task {
+                    await saveRules()
                 }
             }
         }
@@ -210,7 +209,23 @@ public struct HakoOnDemandRulesView: View {
                     .onTapGesture {
                         editingRule = rule
                     }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction {
+                        editingRule = rule
+                    }
                     .contextMenu {
+                        Button {
+                            moveRule(rule, by: -1)
+                        } label: {
+                            Label("Move Up", systemImage: "arrow.up")
+                        }
+                        .disabled(index == 0)
+                        Button {
+                            moveRule(rule, by: 1)
+                        } label: {
+                            Label("Move Down", systemImage: "arrow.down")
+                        }
+                        .disabled(index == rules.count - 1)
                         Button(role: .destructive) {
                             rules.removeAll { $0.id == rule.id }
                             Task {
@@ -219,12 +234,6 @@ public struct HakoOnDemandRulesView: View {
                         } label: {
                             Label("Delete", systemImage: "trash")
                         }
-                    }
-                }
-                .onMove { from, to in
-                    rules.move(fromOffsets: from, toOffset: to)
-                    Task {
-                        await saveRules()
                     }
                 }
                 .onDelete { offsets in
@@ -257,6 +266,16 @@ public struct HakoOnDemandRulesView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func moveRule(_ rule: OnDemandRule, by offset: Int) {
+        guard let index = rules.firstIndex(where: { $0.id == rule.id }) else { return }
+        let target = index + offset
+        guard rules.indices.contains(target) else { return }
+        rules.swapAt(index, target)
+        Task {
+            await saveRules()
         }
     }
 
@@ -393,22 +412,45 @@ private struct OnDemandRuleEditView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var rule: OnDemandRule
     private let onSave: (OnDemandRule) -> Void
+    private let onDelete: (() -> Void)?
     private let isNew: Bool
 
     @State private var editingConnectionRule: EvaluateConnectionRule?
     @State private var isAddingConnectionRule = false
 
     private var isProbeURLValid: Bool {
-        guard !rule.probeURL.isEmpty else { return true }
-        guard let url = URL(string: rule.probeURL),
+        let value = rule.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return true }
+        guard let url = URL(string: value),
               let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else { return false }
         return true
     }
 
-    init(rule: OnDemandRule, isNew: Bool, onSave: @escaping (OnDemandRule) -> Void) {
+    private var dnsServerAddressesAreValid: Bool {
+        rule.dnsServerAddressMatch.allSatisfy { item in
+            let value = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            return value.isEmpty || isValidIPAddress(value)
+        }
+    }
+
+    private func isValidIPAddress(_ string: String) -> Bool {
+        var sin = sockaddr_in()
+        var sin6 = sockaddr_in6()
+        return string.withCString { cstring in
+            inet_pton(AF_INET, cstring, &sin.sin_addr) == 1 ||
+                inet_pton(AF_INET6, cstring, &sin6.sin6_addr) == 1
+        }
+    }
+
+    private var canSave: Bool {
+        isProbeURLValid && dnsServerAddressesAreValid
+    }
+
+    init(rule: OnDemandRule, isNew: Bool, onSave: @escaping (OnDemandRule) -> Void, onDelete: (() -> Void)? = nil) {
         _rule = State(initialValue: rule)
         self.onSave = onSave
+        self.onDelete = onDelete
         self.isNew = isNew
     }
 
@@ -420,8 +462,19 @@ private struct OnDemandRuleEditView: View {
             if rule.action == .evaluateConnection {
                 connectionRulesSection
             }
-
-
+            #if !os(tvOS)
+                if let onDelete {
+                    Section {
+                        FormButton(role: .destructive) {
+                            onDelete()
+                            dismiss()
+                        } label: {
+                            Label("Delete Rule", systemImage: "trash.fill")
+                                .foregroundColor(.red)
+                        }
+                    }
+                }
+            #endif
         }
         .navigationTitle(isNew ? "New Rule" : "Edit Rule")
 
@@ -438,10 +491,9 @@ private struct OnDemandRuleEditView: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button(isNew ? "Create" : "Save") {
-                    onSave(rule)
-                    dismiss()
+                    save()
                 }
-                .disabled(!isProbeURLValid)
+                .disabled(!canSave)
             }
         }
 
@@ -496,8 +548,41 @@ private struct OnDemandRuleEditView: View {
         } header: {
             Text("Conditions")
         } footer: {
-            Text("All specified conditions must match for the rule to apply. Leave empty to match any network.")
+            if dnsServerAddressesAreValid {
+                Text("All specified conditions must match for the rule to apply. Leave empty to match any network.")
+            } else {
+                Text("Invalid IP address")
+                    .foregroundStyle(.red)
+            }
         }
+    }
+
+    private func save() {
+        var savedRule = rule
+        savedRule.ssidMatch = normalizedList(rule.ssidMatch)
+        savedRule.dnsSearchDomainMatch = normalizedList(rule.dnsSearchDomainMatch)
+        savedRule.dnsServerAddressMatch = normalizedList(rule.dnsServerAddressMatch)
+        savedRule.probeURL = rule.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        savedRule.connectionRules = rule.connectionRules.map { connectionRule in
+            var savedConnectionRule = connectionRule
+            savedConnectionRule.matchDomains = normalizedList(connectionRule.matchDomains)
+            savedConnectionRule.useDNSServers = normalizedList(connectionRule.useDNSServers)
+            savedConnectionRule.probeURL = connectionRule.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            return savedConnectionRule
+        }
+        onSave(savedRule)
+        dismiss()
+    }
+
+    private func normalizedList(_ items: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for item in items {
+            let value = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty, seen.insert(value).inserted else { continue }
+            result.append(value)
+        }
+        return result
     }
 
     private var probeURLSection: some View {

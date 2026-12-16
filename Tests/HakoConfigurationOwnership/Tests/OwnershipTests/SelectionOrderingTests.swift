@@ -114,6 +114,23 @@ final class SelectionOrderingTests: XCTestCase {
         XCTAssertNotNil(ledger.pendingSelection(for: "group-a"))
     }
 
+    func testResetForNewConnectionDropsPendingAndRevisionsButKeepsRequestIdentity() {
+        var ledger = SelectionLedger()
+        let first = ledger.begin(groupTag: "group-a", outboundTag: "member-b")
+        XCTAssertEqual(ledger.settle(readBack(requestID: first.requestID, revision: 9), for: first),
+                       .applied(outboundTag: "member-b", revision: 9, stale: false))
+        let second = ledger.begin(groupTag: "group-a", outboundTag: "member-c")
+
+        ledger.resetForNewConnection()
+
+        XCTAssertNil(ledger.pendingSelection(for: "group-a"))
+        XCTAssertEqual(ledger.appliedRevision(for: "group-a"), 0)
+        let third = ledger.begin(groupTag: "group-a", outboundTag: "member-d")
+        XCTAssertGreaterThan(third.requestID, second.requestID,
+                             "a cancelled request must not share an id with a post-reconnect attempt")
+        XCTAssertEqual(third.expectedRevision, 0)
+    }
+
     func testTheWireDocumentDecodesTheIdentityTheKernelSends() throws {
         let document = #"{"supported":true,"requestId":41,"appliedOutboundTag":"member-b","appliedRevision":141,"stale":true}"#
         let readBack = try XCTUnwrap(SelectionReadBack.decode(document))

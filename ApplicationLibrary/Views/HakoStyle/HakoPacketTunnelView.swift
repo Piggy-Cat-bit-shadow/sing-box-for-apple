@@ -265,7 +265,7 @@ struct HakoPacketTunnelView: View {
     @discardableResult
     private func applySettings() async -> Bool {
         guard let profile = environments.extensionProfile else {
-            return false
+            return true
         }
         if !profile.status.isConnected {
             do {

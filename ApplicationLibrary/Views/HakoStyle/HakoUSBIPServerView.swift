@@ -46,7 +46,9 @@ public struct HakoUSBIPServerView: View {
                 } header: {
                     Text("Devices")
                 } footer: {
-                    providerFooter
+                    if !server.readOnly {
+                        providerFooter
+                    }
                 }
             }
         }

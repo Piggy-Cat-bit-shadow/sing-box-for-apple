@@ -104,7 +104,9 @@ struct HakoPageContent: View {
     /// read, the page once it is, and nothing about the tunnel's own state decided here.
     @ViewBuilder
     private var dashboardPage: some View {
-        if environments.extensionProfileLoading {
+        if environments.remoteServer != nil {
+            RemoteDashboardView(commandClient: environments.commandClient, cardConfiguration: cardConfiguration)
+        } else if environments.extensionProfileLoading {
             ProgressView()
         } else if let profile = environments.extensionProfile {
             HakoHomeView(
@@ -134,6 +136,7 @@ struct HakoPageContent: View {
                 // (`up-hako/ActiveDashboardView.swift:172-181`): install, then reload so the page
                 // learns the tunnel exists, and say so when installing fails instead of repainting.
                 installTunnel: installTunnel,
+                profileLoadFailure: environments.profileLoadFailure,
                 cardConfiguration: cardConfiguration
             )
             .environmentModel(placeholderProfile)

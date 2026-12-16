@@ -215,6 +215,7 @@
                                 try await fontStore.delete(font)
                                 if selected == font.familyName {
                                     selected = ""
+                                    onSelect("")
                                 }
                             } catch {
                                 alert = AlertState(action: "remove font", error: error)

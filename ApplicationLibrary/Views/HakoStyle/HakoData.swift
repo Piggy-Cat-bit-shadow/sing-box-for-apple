@@ -753,6 +753,7 @@ public struct HakoProxyMemberRow: View {
                 HakoActionItem(
                     systemImage: "bolt.fill",
                     label: String(localized: "Test latency"),
+                    isEnabled: !isTesting,
                     isBusy: false,
                     action: onTest
                 )

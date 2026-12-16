@@ -196,6 +196,14 @@ public struct SelectionLedger {
         return true
     }
 
+    /// The command service went away. Drop pending attempts and revision bookkeeping for the
+    /// old service, but deliberately keep `nextRequestID` monotonic: a cancelled request that
+    /// returns after reconnection must not be mistaken for a new request that reused its id.
+    public mutating func resetForNewConnection() {
+        pending.removeAll()
+        appliedRevisions.removeAll()
+    }
+
     /// Applies the kernel's read-back for one attempt, if it may still move the list.
     public mutating func settle(_ readBack: SelectionReadBack, for request: SelectionRequest) -> SelectionSettlement {
         guard let current = pending[request.groupTag], current.requestID == request.requestID else {

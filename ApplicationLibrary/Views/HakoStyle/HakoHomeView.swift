@@ -199,7 +199,7 @@ public struct HakoHomeView: View {
             // The system HTTP proxy, restored here: it is a proxy entry, and the review moved it
             // back out of the client settings page. It sits with the other cards that describe the
             // current working mode, after the header and before the shortcuts.
-            if systemProxyAvailable {
+            if showsHTTPProxyCard {
                 httpProxyCard.disabled(pageIsBusy)
             }
             if showsConnectedCards, enabledCards.contains(.clashMode) {
@@ -240,6 +240,17 @@ public struct HakoHomeView: View {
                 liveConnectionCount = next
             }
         }
+        .task {
+            for await connected in Perceptions({ environments.commandClient.isConnected }) {
+                guard !connected, !Variant.screenshotMode else { continue }
+                if liveGroupCount != 0 {
+                    liveGroupCount = 0
+                }
+                if liveConnectionCount != 0 {
+                    liveConnectionCount = 0
+                }
+            }
+        }
         // The core's own mode, mirrored out of the client rather than read through it.
         //
         // This was `onChangeCompat(of: environments.commandClient.clashMode)`, and it could not
@@ -270,8 +281,13 @@ public struct HakoHomeView: View {
         // otherwise come back carrying the count from the session before it. The stream itself is
         // still the only thing that ever raises it.
         .onChangeCompat(of: profile.status) { status in
-            if !status.isConnected, liveConnectionCount != 0 {
-                liveConnectionCount = 0
+            if !status.isConnected {
+                if liveConnectionCount != 0 {
+                    liveConnectionCount = 0
+                }
+                if liveGroupCount != 0 {
+                    liveGroupCount = 0
+                }
             }
         }
         .onChangeCompat(of: systemProxyEnabled) { newValue in
@@ -518,10 +534,13 @@ public struct HakoHomeView: View {
     /// which put a second control in the header and moved the page's action out of the control the
     /// design gives it.
     private var condition: String? {
+        if let profileLoadFailure {
+            return profileLoadFailure
+        }
         if !tunnelIsInstalled {
             return String(localized: "The VPN extension is not installed yet. Install it to start the tunnel.")
         }
-        return profileLoadFailure
+        return nil
     }
 
     /// The line under the configuration's name: what the tunnel is doing, and nothing else.
@@ -810,6 +829,11 @@ public struct HakoHomeView: View {
 
     private var showsConnectedCards: Bool {
         Variant.screenshotMode || profile.status.isConnected
+    }
+
+    private var showsHTTPProxyCard: Bool {
+        enabledCards.contains(.httpProxy) && systemProxyAvailable
+            && (Variant.screenshotMode || profile.status.isConnectedStrict)
     }
 
     /// Whether the Proxies row is offered: the client reported at least one group.

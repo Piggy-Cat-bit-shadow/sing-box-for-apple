@@ -105,6 +105,12 @@ public struct HakoEditProfileView: View {
                 .onChangeCompat(of: profile.autoUpdate) {
                     viewModel.markAsChanged()
                 }
+                .onChangeCompat(of: profile.path) {
+                    viewModel.markAsChanged()
+                }
+                .onChangeCompat(of: profile.autoUpdateInterval) {
+                    viewModel.markAsChanged()
+                }
                 .disabled(viewModel.isLoading)
 
                 // `.navigationBarTrailing` is the original's own `#if os(iOS)` arm, restored: it is a

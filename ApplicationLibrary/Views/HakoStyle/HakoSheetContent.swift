@@ -181,3 +181,26 @@ public struct HakoNewProfileSheetContent: View {
         }
     }
 }
+
+/// A confirmed remote-profile import from a `sing-box://import-remote-profile` link or QR code.
+/// `GlobalChecksModifier` records the request in `environments.pendingImportRemoteProfile`; on
+/// the phone nothing consumed it before, so the import was silently dropped.
+@MainActor
+public struct HakoImportRemoteProfileSheet: View {
+    @EnvironmentModel private var environments: ExtensionEnvironments
+    private let request: ImportRemoteProfileRequest
+
+    public init(_ request: ImportRemoteProfileRequest) {
+        self.request = request
+    }
+
+    public var body: some View {
+        WithPerceptionTracking {
+            NavigationSheet(title: String(localized: "Import Profile")) {
+                HakoNewProfileView(.init(name: request.name, url: request.url))
+                    .environmentModel(environments)
+                    .hakoModalClose()
+            }
+        }
+    }
+}

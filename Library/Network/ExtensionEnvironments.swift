@@ -229,6 +229,7 @@ public class ExtensionEnvironments {
 
     @PerceptionIgnored public var logSearchText = ""
     @PerceptionIgnored public var connectionSearchText = ""
+    @PerceptionIgnored public var groupSearchText = ""
 
     public let profileUpdate = PassthroughSubject<Void, Never>()
     public let selectedProfileUpdate = PassthroughSubject<Void, Never>()

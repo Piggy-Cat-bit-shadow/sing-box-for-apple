@@ -219,12 +219,44 @@ struct HakoProfilePickerSheet: View {
             legacyListContent
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
-                        Button(editMode.isEditing ? "Done" : "Edit") {
-                            withAnimation {
-                                editMode = editMode.isEditing ? .inactive : .active
+                        HakoActionGroup {
+                            if !remoteProfiles.isEmpty {
+                                HakoActionItem(
+                                    systemImage: "arrow.clockwise",
+                                    label: String(localized: "Update All"),
+                                    isBusy: isUpdatingAll
+                                ) {
+                                    Task {
+                                        await updateAllProfiles()
+                                    }
+                                }
+                                .accessibilityIdentifier("hako.profile.updateAll")
+                            }
+                            HakoActionItem(
+                                systemImage: "plus",
+                                label: String(localized: "Add Configuration")
+                            ) {
+                                showNewProfile = true
+                            }
+                            .accessibilityIdentifier("hako.profile.add")
+                            HakoActionItem(
+                                systemImage: editMode.isEditing ? "checkmark" : "pencil",
+                                label: editMode.isEditing
+                                    ? String(localized: "Done")
+                                    : String(localized: "Edit")
+                            ) {
+                                withAnimation {
+                                    editMode = editMode.isEditing ? .inactive : .active
+                                }
                             }
                         }
                     }
+                }
+                .sheet(isPresented: $showNewProfile, onDismiss: {
+                    environments.profileUpdate.send()
+                }) {
+                    HakoNewProfileSheetContent()
+                        .environmentModel(environments)
                 }
                 .sheet(item: $profileToEdit) { profile in
                     NavigationSheet(title: "Edit Profile") {

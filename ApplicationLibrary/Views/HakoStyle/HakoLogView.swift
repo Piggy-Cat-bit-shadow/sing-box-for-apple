@@ -90,7 +90,15 @@ private struct HakoLogViewContent: View {
 
                 .onAppear {
                     viewModel.setPageVisible(selection.wrappedValue == .logs)
+                    if !viewModel.searchText.isEmpty {
+                        viewModel.isSearching = true
+                    }
                     Task { await reloadRemoteServers() }
+                }
+                .onChangeCompat(of: viewModel.isSearching) { searching in
+                    if !searching && !viewModel.searchText.isEmpty {
+                        viewModel.searchText = ""
+                    }
                 }
                 .onChangeCompat(of: selection.wrappedValue) { page in
                     viewModel.setPageVisible(page == .logs)
@@ -276,8 +284,7 @@ private struct HakoLogViewContent: View {
                         title: NSLocalizedString("To File", comment: ""),
                         image: UIImage(systemName: "arrow.down.doc")
                     ) { _ in
-                        Task { await viewModel.dataModel.prepareLogFile() }
-                        viewModel.dataModel.showFileExporter = true
+                        Task { await viewModel.dataModel.prepareLogFile(export: true) }
                     },
                     UIAction(
                         title: NSLocalizedString("Share", comment: ""),
@@ -363,8 +370,7 @@ private struct HakoLogViewContent: View {
                             Label("To Clipboard", systemImage: "doc.on.clipboard")
                         }
                         Button {
-                            Task { await viewModel.dataModel.prepareLogFile() }
-                            viewModel.dataModel.showFileExporter = true
+                            Task { await viewModel.dataModel.prepareLogFile(export: true) }
                         } label: {
                             Label("To File", systemImage: "arrow.down.doc")
                         }
