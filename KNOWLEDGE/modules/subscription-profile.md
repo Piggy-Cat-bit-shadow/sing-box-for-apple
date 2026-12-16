@@ -32,19 +32,22 @@ miss is why those labels rendered English without any error.
 
 ## 2026-12-16 task-scoped refresh: iPhone self-signed profile import
 
-**Scope and target.** This section is a task-scoped update at `cf9453dbfea9aea6386857141a94978040b28fd7`
-(including `2285d4f7b9bb29e6bcb9065db615017afc897e46`), not a full re-baseline of the knowledge
+**Scope and target.** This section is a task-scoped update at `4a7dc8e9978b2e308c30b9e7a1510c3d57274e0c`
+(including `2285d4f7b9bb29e6bcb9065db615017afc897e46` and the `cf9453d` Hako repair), not a full re-baseline of the knowledge
 line. Source, project tree and executable gates are the evidence; no physical iPhone/iPad/Mac was
 present on the construction host (`NEEDS_DEVICE`).
 
 ### Failure phases and the copy-mode fix
 
-- **Picker phase.** Both iPhone Hako profile imports (Add Configuration -> Import from File, and
-  manual Create -> Choose JSON) used SwiftUI `.fileImporter`. SwiftUI's underlying
-  `UIDocumentPickerViewController` opens in place (`asCopy: false`); a re-signed self-signed build
-  could not complete that open-in-place selection, leaving the tap with no visible response. The
-  source-level picker construction is `VERIFIED_SOURCE`; the exact device callback phase remains
-  `NEEDS_DEVICE` because no iPhone was available.
+- **Picker phase (pending device-verification hypothesis).** The user-reported symptom is that,
+  after a self-signed install, tapping a file in the picker produced no visible response. Source
+  inspection shows both iPhone Hako profile imports (Add Configuration -> Import from File, and
+  manual Create -> Choose JSON) used SwiftUI `.fileImporter`, whose underlying picker opens in
+  place (`asCopy: false`). A plausible explanation consistent with the report is that a re-signed
+  self-signed build cannot complete that open-in-place selection/callback; this task did not
+  observe the device callback on hardware, so the exact failure mechanism remains
+  `NEEDS_DEVICE`, not an established device fact. The implemented mitigation moves both entries
+  to copy mode and stages/reads the app-owned copy.
 - **Read phase.** The returned in-app copy is inside the app's own container, where
   `startAccessingSecurityScopedResource()` returns false. The shared read helper previously treated
   a false scope result as an error even for an app-owned copy; external provider URLs still need
@@ -60,7 +63,10 @@ present on the construction host (`NEEDS_DEVICE`).
   `Library/Shared/URL+SecurityScopedAccess.swift` reads app-owned container/tmp/App Group URLs
   directly, and keeps required security-scoped access with a balanced stop for external URLs.
   `NewProfileViewModel` uses `readStringWithRequiredAccess`; it still validates (`checkConfig`)
-  before writing, reports errors, and leaves no partial profile behind.
+  before writing, reports errors, and leaves no partial profile behind. Manual Create also removes
+  its staged JSON when the editor disappears without saving, and if the asynchronous staging
+  finishes after the editor has already disappeared (`HakoNewProfileView` generation/visibility
+  guard in `4a7dc8e`).
 
 ### Preserved behavior and changed boundaries
 
@@ -73,6 +79,13 @@ present on the construction host (`NEEDS_DEVICE`).
 - Cancel/reopen, invalid JSON/BPF errors, staging cleanup and app-owned versus external URL access
   are covered by the static/executable gates below; actual Files/iCloud provider callbacks and
   save-then-relaunch loading remain `NEEDS_DEVICE` / `IOS-FI-01` / `IOS-FI-04`.
+- **Shared model compatibility:** the task also fixes shared `GroupListViewModel`,
+  `ConnectionListViewModel`, `SelectionOrdering`, `ExtensionEnvironments` and `TaildropView`
+  (connection-generation latency tokens, expansion/selection rollback by operation identity,
+  disconnect snapshot/loading cleanup, persisted Proxies search, single Taildrop alert binding).
+  These are runtime behavior fixes shared with other consumers where those components are used;
+  no JSON field/default, ABI or persistence format changes, so existing configurations remain
+  compatible.
 
 ### Evidence index
 
@@ -80,6 +93,8 @@ present on the construction host (`NEEDS_DEVICE`).
 |---|---|---|
 | `scripts/dev/check_apple_profile_import.py` | 6 checks PASS: copy-mode picker, Hako import/manual entries, shared save helper, sandbox access helper, upstream iPad/macOS picker preserved | `VERIFIED_STATIC` |
 | `scripts/dev/test_check_apple_profile_import.py` | positive + 6 negative mutations behaved as designed | `VERIFIED_STATIC` |
+| `check_apple_hako_ui_repairs.py` / `test_...` (follow-up `4a7dc8e`) | 14 checks PASS incl. staged-import exit cleanup; positive + 23 negative mutations | `VERIFIED_STATIC` |
+| `Tests/HakoSubscriptionUsage/Tests/CoreTests/GroupActionStateTests.swift` | old latency completion cannot clear a post-reconnect test; first expand failure cannot clear the third request; stream confirmation; added to the CI-run HakoSubscriptionUsage suite | `VERIFIED_UNIT` when the suite runs on macOS CI |
 | `scripts/dev/test_imported_file_staging.swift` (Swift 6.3.3 on the Windows host) | staging/ownership/cleanup executable check PASS | host executable check |
 | `audit_apple_ui_boundary.py --only form-pages-are-not-embedded` | PASS; profile editor is presented outside the modal Form | `VERIFIED_STATIC` |
 | Hako iOS/macOS parse check | `checked=56 errors=0 undecidable=0` for both resolved platforms | `VERIFIED_STATIC` |

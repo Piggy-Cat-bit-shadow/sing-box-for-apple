@@ -152,9 +152,8 @@ The enforced gate on the same tree (`audit_apple_ui_boundary.py` check
 
 ## 2026-12-16 task-scoped refresh: full Hako UI audit repairs
 
-**Scope and target.** This is a task-scoped update at `cf9453dbfea9aea6386857141a94978040b28fd7`
-on `main` (with `05a423d4a8442f4c884d17b0ea7490f040f8b3bd` and
-`2285d4f7b9bb29e6bcb9065db615017afc897e46` in its chain), not a full re-baseline of the
+**Scope and target.** This is a task-scoped update at `4a7dc8e9978b2e308c30b9e7a1510c3d57274e0c`
+on `main` (with `cf9453d`, `05a423d` and `2285d4f` in its chain), not a full re-baseline of the
 2026-10-12 knowledge line. At the target the Hako directory contains **56** Swift files;
 `HakoStyle/` remains the iPhone-only presentation boundary and `SFI/HakoPhoneRootView.swift` the
 only phone entry. The iPhone-only ownership rule and the generator hazard above still apply.
@@ -197,15 +196,24 @@ wiring/state defects that static parity did not catch:
   `Library/Network/SelectionOrdering.swift` (`resetForNewConnection`, which keeps request IDs
   monotonic while dropping pending/revision state). No Hako symbol was added to an
   upstream-reachable shared page.
+- **Review follow-up in `4a7dc8e` (Codex round):** latency-test spinners are now reference counted
+  behind a per-connection generation (`LatencyTestTracker`), so a task that finishes after a
+  disconnect/reconnect cannot clear a newer test's spinner; group expansion failures roll back
+  only when their operation identity is still the latest (`GroupExpandRequestTracker`), so a fast
+  expand/collapse/expand sequence cannot let an older failure clear the newest request; and the
+  manual-create staged JSON copy is removed when the editor disappears, including when staging
+  finishes after exit. The pure state types live in `Library/Network/GroupActionState.swift`;
+  `GroupActionStateTests` was added to the CI-run HakoSubscriptionUsage `CoreTests` suite.
 
 ### Evidence and limits
 
-- New gate `scripts/dev/check_apple_hako_ui_repairs.py`: **13 checks PASS** (remote import sheet,
+- New gate `scripts/dev/check_apple_hako_ui_repairs.py`: **14 checks PASS** (remote import sheet,
   remote-control Home, legacy picker Add, home proxy/cards, logs export/search, terminal loading/
   theme, Ghostty symbol bar, profile failure/edit tracking, tunnel/font/USBIP, Taildrop single
-  alert, On Demand rules, Activity/Proxies disconnect and rollback, hang report metadata).
+  alert, On Demand rules, Activity/Proxies disconnect and rollback, hang report metadata,
+  profile-import staging lifetime).
 - Its negative suite `scripts/dev/test_check_apple_hako_ui_repairs.py` runs the positive tree plus
-  **20 mutations**, each failing the gate as designed.
+  **23 mutations**, each failing the gate as designed.
 - Existing `check_apple_hako_activity.py` (observer and pendingSettingsPage) and its 3 negative
   cases still pass; profile-import gate and negative suite still pass; selected boundary audits
   (`no-reverse-dependency`, `shared-declaration-duplicates`, `project-membership`,

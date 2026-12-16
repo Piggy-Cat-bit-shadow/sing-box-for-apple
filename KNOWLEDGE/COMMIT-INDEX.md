@@ -14,6 +14,7 @@ Inspect diffs and final source before reusing a conclusion.
 | `2285d4f` | iPhone profile import: copy-mode `UIDocumentPickerViewController`, staging and sandbox-safe reads | FIX, UI, IMPORT, FORK-OWNED |
 | `05a423d` | restore dropped Hako UI wiring: Activity observer and `pendingSettingsPage` route | FIX, UI, FORK-OWNED |
 | `cf9453d` | full Hako UI audit repairs (remote import, remote-control Home, legacy picker add, cards/proxy, logs, terminal, Taildrop, On Demand, Activity/Proxies state, report/USBIP); shared reviewed-list changes | FIX, UI, AUDIT, FORK-OWNED |
+| `4a7dc8e` | review follow-up: connection-generation latency tokens, expansion operation identity, staged import cleanup on exit/late staging; `GroupActionStateTests` | FIX, UI, TESTS, FORK-OWNED |
 
 The task-scoped sections in `modules/subscription-profile.md`, `modules/hako-ui.md`,
 `modules/tests-audits.md` and `ACCEPTANCE.md` record the evidence and boundaries; the broad

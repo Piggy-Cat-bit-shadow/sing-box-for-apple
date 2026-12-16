@@ -184,7 +184,7 @@ repository at all — no `.github/` directory exists.
 
 The section above is the 2026-10-12 baseline measurement and is kept as history. The
 self-signed import/Hako UI task added and ran these executable gates at
-`cf9453dbfea9aea6386857141a94978040b28fd7`:
+`4a7dc8e9978b2e308c30b9e7a1510c3d57274e0c`:
 
 | Gate / suite | What it checks | Result at task target |
 |---|---|---|
@@ -193,8 +193,10 @@ self-signed import/Hako UI task added and ran these executable gates at
 | `test_imported_file_staging.swift` | staging copy, ownership predicate, cleanup guard | PASS 6 checks with host Swift 6.3.3 (`VERIFIED_STATIC` executable check, not an Apple build) |
 | `check_apple_hako_activity.py` | `ConnectionDataModel.observe()` `.task` in both Hako builds and upstream, `pendingSettingsPage` env/assignment | PASS (`VERIFIED_STATIC`) |
 | `test_check_apple_hako_activity.py` | positive + 3 mutations | every negative case failed as designed |
-| `check_apple_hako_ui_repairs.py` | 13 source-shape checks for the audited Hako UI repairs | `PASS 13 FAIL 0` (`VERIFIED_STATIC`) |
-| `test_check_apple_hako_ui_repairs.py` | positive + 20 mutations | every negative case failed as designed |
+| `check_apple_hako_ui_repairs.py` | 14 source-shape checks for the audited Hako UI repairs, including staged-import lifetime | `PASS 14 FAIL 0` (`VERIFIED_STATIC`) |
+| `test_check_apple_hako_ui_repairs.py` | positive + 23 mutations | every negative case failed as designed |
+| `GroupActionStateTests` in `Tests/HakoSubscriptionUsage/Tests/CoreTests` | connection-generation latency tokens and expansion-request identity | part of the CI-run HakoSubscriptionUsage suite; old-token and old-expand failure cases added |
+| host Swift smoke of `Library/Network/GroupActionState.swift` | old latency token cannot clear new state; old expand failure cannot clear third request | PASS (host executable check) |
 | selected `audit_apple_ui_boundary.py --only` checks | reverse dependency, duplicates, project membership, form-page rule, page coverage, feature preservation, reverse-routing derived, Hako type callers | all PASS at the task target |
 | `check_swift_structure.py <changed files>` | delimiter/`#if` balance | balanced for all changed Swift files |
 | `check_hako_macos_parse.py --platform ios/macos` | platform condition decisions in HakoStyle | `checked=56 errors=0 undecidable=0` on both |
