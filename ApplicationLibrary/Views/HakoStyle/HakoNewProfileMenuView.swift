@@ -99,7 +99,20 @@ public struct HakoNewProfileMenuView: View {
         //
         // Attached to the scaffold's own result rather than to its content, for the reason above:
         // both of these present a page, and a presenter inside the form is a row.
-        #if !os(tvOS)
+        #if os(iOS)
+            .copyDocumentPicker(
+                isPresented: $showFileImporter,
+                allowedContentTypes: [.profile, .json],
+                allowsMultipleSelection: false
+            ) { urls in
+                handleFileImport(.success(urls))
+            }
+            .sheet(isPresented: $showQRScanner) {
+                QRScannerView { result in
+                    handleQRScanResult(result)
+                }
+            }
+        #elseif os(macOS)
             .fileImporter(
                 isPresented: $showFileImporter,
                 allowedContentTypes: [.profile, .json],
@@ -154,6 +167,11 @@ public struct HakoNewProfileMenuView: View {
     /// destination "active": the tile row would already be navigated away, and the next import
     /// would find the sheet showing nothing.
     private func releaseImportRequest() {
+        clearImportRequest()
+    }
+
+    private func clearImportRequest() {
+        ImportedFileStaging.removeStagedFile(at: localImportRequest?.fileURL)
         importRequest = nil
         localImportRequest = nil
     }
@@ -168,8 +186,7 @@ public struct HakoNewProfileMenuView: View {
             get: { importRequest != nil || localImportRequest != nil },
             set: { presented in
                 if !presented {
-                    importRequest = nil
-                    localImportRequest = nil
+                    clearImportRequest()
                 }
             }
         )
@@ -242,16 +259,19 @@ public struct HakoNewProfileMenuView: View {
 
                     if url.pathExtension.lowercased() == "json" {
                         let fileName = url.deletingPathExtension().lastPathComponent
-                        localImportRequest = HakoNewProfileView.LocalImportRequest(name: fileName, fileURL: url)
+                        let stagedURL = try await BlockingIO.run {
+                            try url.stageProfileImport(
+                                or: NSError(domain: "HakoNewProfileMenuView", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Missing access to selected file")])
+                            )
+                        }
+                        localImportRequest = HakoNewProfileView.LocalImportRequest(name: fileName, fileURL: stagedURL)
                         return
                     }
 
                     let data = try await BlockingIO.run {
-                        try url.withRequiredSecurityScopedAccess(
+                        try url.readDataWithRequiredAccess(
                             or: NSError(domain: "HakoNewProfileMenuView", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Missing access to selected file")])
-                        ) {
-                            try Data(contentsOf: url)
-                        }
+                        )
                     }
                     let content = try ProfileContent.from(data)
 

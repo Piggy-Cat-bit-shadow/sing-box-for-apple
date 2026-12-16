@@ -54,4 +54,66 @@ public extension URL {
         defer { stopAccessingSecurityScopedResource() }
         return try await body()
     }
+
+    /// Whether this URL is already inside a directory this process owns and can read without a
+    /// security scope: the app container on iOS, the temporary directory, and the App Group
+    /// directory the app writes profiles into.
+    var isInsideAppOwnedDirectory: Bool {
+        !ImportedFileStaging.requiresSecurityScopedAccess(for: self, ownedDirectories: appOwnedDirectories)
+    }
+
+    /// Reads a file selected by a picker or an editor.
+    ///
+    /// A document picker asked for a copy returns a file inside the app's container, where
+    /// `startAccessingSecurityScopedResource()` legitimately fails because there is no scope to
+    /// start. Requiring it there rejected a readable copy. App-owned copies are read directly; an
+    /// external URL keeps the required security-scope rule and releases it when `body` completes.
+    @discardableResult
+    func withRequiredReadAccess<T>(
+        or error: @autoclosure () -> any Error,
+        _ body: () throws -> T
+    ) throws -> T {
+        if isInsideAppOwnedDirectory {
+            return try body()
+        }
+        return try withRequiredSecurityScopedAccess(or: error(), body)
+    }
+
+    func readDataWithRequiredAccess(or error: @autoclosure () -> any Error) throws -> Data {
+        try withRequiredReadAccess(or: error()) { try Data(contentsOf: self) }
+    }
+
+    func readStringWithRequiredAccess(or error: @autoclosure () -> any Error) throws -> String {
+        try withRequiredReadAccess(or: error()) { try String(contentsOf: self) }
+    }
+
+    /// Copies the selected file into a stable app-owned staging location while any needed
+    /// security-scoped access is held, and returns the staged URL.
+    func stageProfileImport(or error: @autoclosure () -> any Error) throws -> URL {
+        let data = try readDataWithRequiredAccess(or: error())
+        return try ImportedFileStaging.write(data, sourceFileName: lastPathComponent)
+    }
+
+    private var appOwnedDirectories: [URL] {
+        #if os(iOS)
+            let directories: [URL] = [
+                URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true),
+                FileManager.default.temporaryDirectory,
+                FilePath.sharedDirectory,
+            ]
+        #else
+            let directories: [URL] = [
+                FileManager.default.temporaryDirectory,
+                FilePath.sharedDirectory,
+            ]
+        #endif
+        // Keep the classification deterministic even though the current roots do not overlap.
+        var unique: [URL] = []
+        for directory in directories where !unique.contains(where: {
+            ImportedFileStaging.isContained(directory, in: $0)
+        }) {
+            unique.append(directory)
+        }
+        return unique
+    }
 }

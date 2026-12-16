@@ -141,11 +141,9 @@ public final class NewProfileViewModel: BaseViewModel {
                     guard let fileURL else {
                         throw NSError(domain: "NewProfileViewModel", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Missing file")])
                     }
-                    configContent = try fileURL.withRequiredSecurityScopedAccess(
+                    configContent = try fileURL.readStringWithRequiredAccess(
                         or: NSError(domain: "NewProfileViewModel", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Missing access to selected file")])
-                    ) {
-                        try String(contentsOf: fileURL)
-                    }
+                    )
                 } else {
                     configContent = "{}"
                 }

@@ -207,11 +207,23 @@ public struct HakoNewProfileView: View {
                 .disabled(viewModel.isSaving)
                 .alert($viewModel.alert)
                 .onChangeCompat(of: viewModel.createSucceeded) { newValue in
-                    if newValue, ownsDismiss {
-                        dismiss()
+                    if newValue {
+                        ImportedFileStaging.removeStagedFile(at: viewModel.fileURL)
+                        if ownsDismiss {
+                            dismiss()
+                        }
                     }
                 }
 
+                #if os(iOS)
+                    .copyDocumentPicker(
+                        isPresented: $viewModel.pickerPresented,
+                        allowedContentTypes: [.json],
+                        allowsMultipleSelection: false
+                    ) { urls in
+                        handleFileSelection(urls)
+                    }
+                #else
                 .fileImporter(
                     isPresented: $viewModel.pickerPresented,
                     allowedContentTypes: [.json],
@@ -227,7 +239,27 @@ public struct HakoNewProfileView: View {
                         return
                     }
                 }
+                #endif
 
         }
+
+        #if os(iOS)
+            private func handleFileSelection(_ urls: [URL]) {
+                guard let url = urls.first else { return }
+                Task { @MainActor in
+                    do {
+                        let stagedURL = try await BlockingIO.run {
+                            try url.stageProfileImport(
+                                or: NSError(domain: "HakoNewProfileView", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Missing access to selected file")])
+                            )
+                        }
+                        ImportedFileStaging.removeStagedFile(at: viewModel.fileURL)
+                        viewModel.fileURL = stagedURL
+                    } catch {
+                        viewModel.alert = AlertState(action: "read imported profile file", error: error)
+                    }
+                }
+            }
+        #endif
 
 }
