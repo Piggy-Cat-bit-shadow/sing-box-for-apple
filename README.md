@@ -310,6 +310,37 @@ python scripts/dev/test_hako_ui_gates.py                               # 16/16 �
 完整操作步骤（含冲突分类表、pbxproj 处理规则、回退方式）见
 [`docs/UPSTREAM-SYNC-PLAYBOOK.md`](docs/UPSTREAM-SYNC-PLAYBOOK.md)。
 
+### 同步候选的 Hako 保护回归（v0.1.65 起必做）
+
+合入 `upstream/dev` 之前，必须在同步候选上实际执行 Hako 行为对照并记录入口、候选 SHA、
+结果与日志。「上游编译通过」「静态门禁绿」不等于 Hako 已保住。v0.1.65 的
+[iPhone 自签文件导入修复与 Hako 状态回归](https://github.com/Piggy-Cat-bit-shadow/JiejieBox/blob/c8eef73f/KNOWLEDGE/releases/v0.1.65.md)
+是现成用例与反例：上游若覆盖 fork 的 Hako 视图接线、状态所有权或 iPhone 自签导入路径，
+对应行为会立刻退化为无法选文件、连接列表永久加载、乐观状态回退失效等缺陷。
+
+**必须核对的入口（上游触碰 Hako 共享模型、路由或这些文件的调用链时不得跳过）：**
+
+- iPhone Hako 文件导入：本机文件与 iCloud Drive 的 JSON/BPF 导入（「从文件导入」）、
+  「手动新建 → 选 JSON」、扫码/订阅/手动输入，以及 iPad/macOS 对应入口。
+  逐项覆盖：选择文件 → 暂存 → 换选 → 保存；取消后重开；失败后清理；退出、换选与保存
+  竞态下暂存副本的延迟清理。用固定候选构建出的自签 IPA 验设备分面，并绑定其构建 SHA 与摘要。
+- Hako 首页卡片与远程控制（Remote Control）路由、Activity 连接订阅与断连、Proxies 乐观
+  状态回退与确认值、On Demand、日志导出、终端与 Taildrop 的入口。按影响验证实际状态变化
+  与多次操作；上游触及 Hako 共享模型或路由时，这些入口必须进入同一批复验。
+
+**可复用的门禁与反例（先在源码确认仍存在，再在同步候选上执行）：**
+
+- `scripts/dev/check_apple_profile_import.py` 与 `test_check_apple_profile_import.py`
+- `scripts/dev/check_apple_hako_activity.py` 与 `test_check_apple_hako_activity.py`
+- `scripts/dev/check_apple_hako_ui_repairs.py` 与 `test_check_apple_hako_ui_repairs.py`
+- `scripts/dev/test_imported_file_staging.swift`、`GroupActionStateTests`
+  （`Tests/HakoSubscriptionUsage/Tests/CoreTests/GroupActionStateTests.swift`）
+
+门禁通过之外，还要跑 iOS 与 macOS 的真实 Xcode 编译/链接，并在可用设备上补行为证据；
+iPhone 自签导入的五个原键见该专项任务书。保留 Apple 身份、`underAppStore`/self-sign、
+entitlements 与扩展布局。每份证据必须写明它验证的是**源码**、**包**还是**设备**，
+并绑定候选 SHA 或制品摘要。
+
 ---
 
 ## Branch Roles
