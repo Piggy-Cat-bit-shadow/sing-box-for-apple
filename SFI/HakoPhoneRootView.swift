@@ -71,6 +71,10 @@ struct HakoPhoneRootView: View {
     /// and reaches the page through `\.hakoHomeActions`.
     @State private var showGroups = false
     @State private var showConnections = false
+    /// A settings sub-page requested by a notification, kept until the More tab exists and
+    /// `HakoSettingView` has consumed it. Without this the notification only switched tabs and
+    /// the requested page (for example Remote Control from Client Settings) was silently lost.
+    @State private var pendingSettingsPage: SettingsPage?
 
     private let profileEditor: (Binding<String>, Bool) -> AnyView = { text, isEditable in
         AnyView(ProfileEditorWrapperView(text: text, isEditable: isEditable, restyled: true))
@@ -192,6 +196,7 @@ struct HakoPhoneRootView: View {
             .environment(\.importRemoteProfile, $importRemoteProfile)
             .environment(\.profileEditor, profileEditor)
             .environment(\.ghosttyConfigEditor, ghosttyConfigEditor)
+            .environment(\.pendingSettingsPage, $pendingSettingsPage)
             // The extension profile is injected where the dashboard's card grid injects it, so the
             // Home page reads it from the same place rather than from a second owner.
             .environment(\.hakoHomeActions, HakoHomeActions(
@@ -259,9 +264,12 @@ struct HakoPhoneRootView: View {
                     selection = .tools
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: .navigateToSettingsPage)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: .navigateToSettingsPage)) { notification in
                 // The page itself decides which settings sub-page to push; this only has to
                 // put the user on the destination that contains it.
+                if let page = notification.object as? SettingsPage {
+                    pendingSettingsPage = page
+                }
                 selection = .settings
             }
             // The original's third `connect` site and third `reloadSystemProxy` site, in one observation

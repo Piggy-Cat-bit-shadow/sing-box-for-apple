@@ -55,6 +55,9 @@ public struct HakoConnectionListView: View {
                     environments.connectionSearchText = viewModel.searchText
                     viewModel.disconnect()
                 }
+                .task {
+                    await viewModel.dataModel.observe()
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 .background(HakoProductPalette.system.canvas)
         #else
@@ -93,6 +96,13 @@ public struct HakoConnectionListView: View {
             .onDisappear {
                 environments.connectionSearchText = viewModel.searchText
                 viewModel.disconnect()
+            }
+            // The shared data model starts with `isLoading = true` and only clears it (and
+            // publishes rows) in `observe()`. Upstream's `ConnectionListView` wires that task in
+            // `.task`; this ported copy dropped it, so the Activity sheet showed the spinner
+            // forever even while the command client was connected.
+            .task {
+                await viewModel.dataModel.observe()
             }
         #endif
         }
