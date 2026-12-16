@@ -149,3 +149,70 @@ The enforced gate on the same tree (`audit_apple_ui_boundary.py` check
 
 `docs/APPLE-HAKO-VISUAL-ACCEPTANCE.md` holds the hardware checklist and remains
 `NEEDS_DEVICE`.
+
+## 2026-12-16 task-scoped refresh: full Hako UI audit repairs
+
+**Scope and target.** This is a task-scoped update at `cf9453dbfea9aea6386857141a94978040b28fd7`
+on `main` (with `05a423d4a8442f4c884d17b0ea7490f040f8b3bd` and
+`2285d4f7b9bb29e6bcb9065db615017afc897e46` in its chain), not a full re-baseline of the
+2026-10-12 knowledge line. At the target the Hako directory contains **56** Swift files;
+`HakoStyle/` remains the iPhone-only presentation boundary and `SFI/HakoPhoneRootView.swift` the
+only phone entry. The iPhone-only ownership rule and the generator hazard above still apply.
+
+### Defects repaired in `cf9453d`
+
+Six read-only audits (views/actions/Home/Activity/Settings/Tools) plus source verification found
+wiring/state defects that static parity did not catch:
+
+- **Profile/Home:** the pending remote-profile import (`environments.pendingImportRemoteProfile`)
+  now has a Hako sheet (`HakoImportRemoteProfileSheet` -> `HakoNewProfileView`) presented by
+  `HakoPhoneRootView`; remote-control mode now branches Home to the shared `RemoteDashboardView`
+  instead of local tunnel/profile controls; the iOS 15-25 profile picker carries the Update All /
+  Add Configuration actions and `HakoNewProfileSheetContent`; Home Cards dismissal posts
+  `profileUpdate` so card configuration reloads; `showsHTTPProxyCard` respects enabled cards and
+  the connected-strict gate; cold-launch/root observation refreshes the proxy snapshot; edit-profile
+  change tracking includes iCloud path and auto-update interval; no-profile Home passes and prefers
+  `profileLoadFailure`.
+- **Logs/connections/groups:** Logs "To File" calls `prepareLogFile(export: true)` at both menu
+  sites (no premature `showFileExporter` write) and a dismissed search clears the hidden query;
+  Activity and Proxies observe `commandClient.isConnected` and call the new
+  `markServiceDisconnected()` reset; Close All Connections is no longer disabled by an empty
+  filtered list; Proxies search expansion is a local search override (not mutating real group
+  expansion), search text persists in `ExtensionEnvironments.groupSearchText`, group selection and
+  expansion roll back to confirmed state on failure, overlapping latency tests are reference
+  counted, and the per-member test control disables while testing.
+- **Terminal/tools/settings:** terminal shows loading for `.running && !hasReceivedOutput`, overlays
+  an empty session container, follows the terminal background/overlay color scheme; Ghostty's iOS
+  "Always Show Symbol Bar" setting is loaded/toggled/persisted; Taildrop folds `inbox.alert` and
+  local `alert` into one binding in both the Hako and shared views and advances failed-send alerts;
+  On Demand rules gain context-menu Move Up/Down, editor Delete Rule, DNS/URL validation and
+  normalization; the tunnel page persists switches when no profile is installed; deleting a
+  selected imported font clears the parent selection; read-only USB/IP servers hide the provider
+  footer; Hang report kind survives the crash list.
+- **Shared-file boundary:** the shared fixes are on the audit's reviewed list:
+  `ApplicationLibrary/Views/Tools/TaildropView.swift` (single alert binding),
+  `ApplicationLibrary/Views/Groups/GroupListViewModel.swift`,
+  `ApplicationLibrary/Views/Connections/ConnectionListViewModel.swift`,
+  `Library/Network/ExtensionEnvironments.swift` and
+  `Library/Network/SelectionOrdering.swift` (`resetForNewConnection`, which keeps request IDs
+  monotonic while dropping pending/revision state). No Hako symbol was added to an
+  upstream-reachable shared page.
+
+### Evidence and limits
+
+- New gate `scripts/dev/check_apple_hako_ui_repairs.py`: **13 checks PASS** (remote import sheet,
+  remote-control Home, legacy picker Add, home proxy/cards, logs export/search, terminal loading/
+  theme, Ghostty symbol bar, profile failure/edit tracking, tunnel/font/USBIP, Taildrop single
+  alert, On Demand rules, Activity/Proxies disconnect and rollback, hang report metadata).
+- Its negative suite `scripts/dev/test_check_apple_hako_ui_repairs.py` runs the positive tree plus
+  **20 mutations**, each failing the gate as designed.
+- Existing `check_apple_hako_activity.py` (observer and pendingSettingsPage) and its 3 negative
+  cases still pass; profile-import gate and negative suite still pass; selected boundary audits
+  (`no-reverse-dependency`, `shared-declaration-duplicates`, `project-membership`,
+  `form-pages-are-not-embedded`, `hako-page-coverage`, `hako-feature-preservation`,
+  `reverse-routing-derived`, `hako-type-has-caller`) pass; Swift structure check is balanced for
+  all changed files; Hako iOS/macOS parse is `56/0/0`.
+- **Not established here:** these are static source-shape and syntax checks, not Swift type
+  checking, App Store/TestFlight build, runtime rendering or device behavior. CI build results and
+  the no-device boundary are recorded in the task ledger; `docs/APPLE-HAKO-VISUAL-ACCEPTANCE.md`
+  and iPhone UI behavior remain `NEEDS_DEVICE`.

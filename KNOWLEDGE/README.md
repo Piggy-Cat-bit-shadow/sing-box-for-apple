@@ -9,6 +9,12 @@ described a frozen audit line; that framing was retired because the two lines we
 See `BASELINE.md` — it is the file that states which line this is, and it is the one to
 read when the two disagree.
 
+> **2026-12-16 task-scoped addendum:** the self-signed iPhone profile-import fix and the full Hako
+> UI audit repairs are indexed in `BASELINE.md` (Task-scoped evidence refresh) and the dated
+> sections of `modules/subscription-profile.md`, `modules/hako-ui.md`, `modules/tests-audits.md`,
+> `ACCEPTANCE.md` and `COMMIT-INDEX.md`. The broad baseline and the historical sections below
+> were not re-baselined by that task.
+
 ## Read order
 
 1. `BASELINE.md` — **first, and completely.** It states which line this knowledge

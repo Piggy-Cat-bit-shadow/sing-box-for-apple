@@ -29,3 +29,62 @@ The three count strings that were missing at the previous baseline — `%lld gro
 `%lld active`, `%lld unread` — are present now, and the wider localization defect behind them is
 recorded in `modules/localization-branding.md`. `String(localized:)` returning its own key on a
 miss is why those labels rendered English without any error.
+
+## 2026-12-16 task-scoped refresh: iPhone self-signed profile import
+
+**Scope and target.** This section is a task-scoped update at `cf9453dbfea9aea6386857141a94978040b28fd7`
+(including `2285d4f7b9bb29e6bcb9065db615017afc897e46`), not a full re-baseline of the knowledge
+line. Source, project tree and executable gates are the evidence; no physical iPhone/iPad/Mac was
+present on the construction host (`NEEDS_DEVICE`).
+
+### Failure phases and the copy-mode fix
+
+- **Picker phase.** Both iPhone Hako profile imports (Add Configuration -> Import from File, and
+  manual Create -> Choose JSON) used SwiftUI `.fileImporter`. SwiftUI's underlying
+  `UIDocumentPickerViewController` opens in place (`asCopy: false`); a re-signed self-signed build
+  could not complete that open-in-place selection, leaving the tap with no visible response. The
+  source-level picker construction is `VERIFIED_SOURCE`; the exact device callback phase remains
+  `NEEDS_DEVICE` because no iPhone was available.
+- **Read phase.** The returned in-app copy is inside the app's own container, where
+  `startAccessingSecurityScopedResource()` returns false. The shared read helper previously treated
+  a false scope result as an error even for an app-owned copy; external provider URLs still need
+  the required security-scoped access and a balanced stop.
+- **Fix (`2285d4f`).** `ApplicationLibrary/Views/Abstract/CopyDocumentPicker.swift` constructs
+  `UIDocumentPickerViewController(forOpeningContentTypes:allowedContentTypes, asCopy: true)` with
+  an explicit delegate, single selection by default, and pick/cancel callbacks; cancel dismisses
+  without an error and the picker can be reopened.
+  `HakoNewProfileMenuView` (`.profile`/`.json`) and `HakoNewProfileView` (`.json`) use it on iOS.
+  JSON selections are first copied to `tmp/ProfileImports/<UUID>/<original name>` through
+  `Library/Shared/ImportedFileStaging.swift`, then handed to `LocalImportRequest`; BPF selections
+  are read with `readDataWithRequiredAccess`. Successful creation cleans the staged copy.
+  `Library/Shared/URL+SecurityScopedAccess.swift` reads app-owned container/tmp/App Group URLs
+  directly, and keeps required security-scoped access with a balanced stop for external URLs.
+  `NewProfileViewModel` uses `readStringWithRequiredAccess`; it still validates (`checkConfig`)
+  before writing, reports errors, and leaves no partial profile behind.
+
+### Preserved behavior and changed boundaries
+
+- iPad/macOS `NewProfileView` and `NewProfileMenuView` keep their SwiftUI `.fileImporter`; QR scan,
+  subscription, remote-profile and manual input paths are preserved.
+- No change was made to document type declarations, `LSSupportsOpeningDocumentsInPlace`, Share
+  Extension, signing entitlements, Bundle ID or App Group. The system Files app BPF open path is
+  still a source-level route (`HakoPhoneRootView.openURL` / `SFI/MainView.openURL` use security-
+  scoped Data reads) with a separate device evidence gap.
+- Cancel/reopen, invalid JSON/BPF errors, staging cleanup and app-owned versus external URL access
+  are covered by the static/executable gates below; actual Files/iCloud provider callbacks and
+  save-then-relaunch loading remain `NEEDS_DEVICE` / `IOS-FI-01` / `IOS-FI-04`.
+
+### Evidence index
+
+| Evidence | Result at the task target | Class |
+|---|---|---|
+| `scripts/dev/check_apple_profile_import.py` | 6 checks PASS: copy-mode picker, Hako import/manual entries, shared save helper, sandbox access helper, upstream iPad/macOS picker preserved | `VERIFIED_STATIC` |
+| `scripts/dev/test_check_apple_profile_import.py` | positive + 6 negative mutations behaved as designed | `VERIFIED_STATIC` |
+| `scripts/dev/test_imported_file_staging.swift` (Swift 6.3.3 on the Windows host) | staging/ownership/cleanup executable check PASS | host executable check |
+| `audit_apple_ui_boundary.py --only form-pages-are-not-embedded` | PASS; profile editor is presented outside the modal Form | `VERIFIED_STATIC` |
+| Hako iOS/macOS parse check | `checked=56 errors=0 undecidable=0` for both resolved platforms | `VERIFIED_STATIC` |
+| Archived task evidence | `C:\Deepseek\审核交付\JiejieBox\iPhone自签IPA文件导入修复-2026-12-16\证据\` (`00` root-cause note, `01`-`26` logs and SHA-256 manifests) | task archive |
+
+**Not established here:** real device picker callbacks, iCloud/Files provider behavior, re-signed
+installation on an iPhone, and the system Files-app BPF open. Record those under `IOS-FI-01` /
+`IOS-FI-04` until device evidence exists.

@@ -7,6 +7,18 @@ surviving behaviour are indexed here** — routine docs commits are excluded on 
 
 Inspect diffs and final source before reusing a conclusion.
 
+## 2026-12-16 task-scoped index (self-signed import and Hako UI audit)
+
+| Commit | Area | Classification / provenance |
+|---|---|---|
+| `2285d4f` | iPhone profile import: copy-mode `UIDocumentPickerViewController`, staging and sandbox-safe reads | FIX, UI, IMPORT, FORK-OWNED |
+| `05a423d` | restore dropped Hako UI wiring: Activity observer and `pendingSettingsPage` route | FIX, UI, FORK-OWNED |
+| `cf9453d` | full Hako UI audit repairs (remote import, remote-control Home, legacy picker add, cards/proxy, logs, terminal, Taildrop, On Demand, Activity/Proxies state, report/USBIP); shared reviewed-list changes | FIX, UI, AUDIT, FORK-OWNED |
+
+The task-scoped sections in `modules/subscription-profile.md`, `modules/hako-ui.md`,
+`modules/tests-audits.md` and `ACCEPTANCE.md` record the evidence and boundaries; the broad
+Production Baseline above was not moved.
+
 ## Lifecycle and concurrency
 
 | Commit | Area | Classification / provenance |

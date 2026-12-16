@@ -1,5 +1,28 @@
 # Acceptance and evidence
 
+## 2026-12-16 task-scoped evidence (iPhone self-signed import + Hako UI audit)
+
+This section records the task-scoped refresh at `cf9453dbfea9aea6386857141a94978040b28fd7`
+(same tree as parent pin consumption); it does not retroactively replace the 2026-10-12 baseline
+measurements below.
+
+| Check | Result | Level |
+|---|---|---|
+| `check_apple_profile_import.py` | 6/6 PASS | `VERIFIED_STATIC` |
+| `test_check_apple_profile_import.py` | positive + 6 negative cases as designed | `VERIFIED_STATIC` |
+| `test_imported_file_staging.swift` | PASS 6 checks (Swift 6.3.3 on the Windows host) | host executable check |
+| `check_apple_hako_activity.py` / negative suite | PASS / positive + 3 mutations as designed | `VERIFIED_STATIC` |
+| `check_apple_hako_ui_repairs.py` / negative suite | PASS 13 / positive + 20 mutations as designed | `VERIFIED_STATIC` |
+| selected `audit_apple_ui_boundary.py --only` checks | PASS | `VERIFIED_STATIC` |
+| `check_swift_structure.py` on changed files | balanced | `VERIFIED_STATIC` |
+| `check_hako_macos_parse.py --platform ios/macos` | `checked=56 errors=0 undecidable=0` | `VERIFIED_STATIC` |
+| Xcode/CI build and artifact contract | recorded in the task ledger (not a local Mac build) | `VERIFIED_BUILD` only when the recorded run succeeds |
+| iPhone/iPad/macOS picker UI, Files/iCloud callbacks, system Files-app open, save/relaunch | no Apple device on host | `NEEDS_DEVICE` |
+
+The host has no Xcode, Libbox framework or signing identity; no source-shape gate above may be
+promoted to a Swift compile, runtime or device result. The self-signed install/device gaps remain
+`IOS-FI-01` and `IOS-FI-04` in the task ledger.
+
 ## Read this before any evidence claim
 
 This knowledge base now describes the **live product line** (`main` @ `5cab4ec`), not a frozen

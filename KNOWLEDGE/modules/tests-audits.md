@@ -179,3 +179,28 @@ baseline by locating `3A63135E2F0CEF190060A550` in `project.pbxproj`: it appears
 never inside a target's `fileSystemSynchronizedGroups`. They compile into nothing. The
 `Makefile` has no test target and `fastlane` has no test lane. There is no CI in this
 repository at all — no `.github/` directory exists.
+
+## 2026-12-16 task-scoped gate additions
+
+The section above is the 2026-10-12 baseline measurement and is kept as history. The
+self-signed import/Hako UI task added and ran these executable gates at
+`cf9453dbfea9aea6386857141a94978040b28fd7`:
+
+| Gate / suite | What it checks | Result at task target |
+|---|---|---|
+| `check_apple_profile_import.py` | copy-mode picker (`asCopy: true`, delegate, pick/cancel), Hako import/manual entries, sandbox-safe read helper, shared save helper, preserved iPad/macOS fileImporter | `PASS 6 FAIL 0` (`VERIFIED_STATIC`) |
+| `test_check_apple_profile_import.py` | positive tree + 6 mutations (picker mode, entries, sandbox read, upstream picker) | every negative case failed as designed (`VERIFIED_STATIC`) |
+| `test_imported_file_staging.swift` | staging copy, ownership predicate, cleanup guard | PASS 6 checks with host Swift 6.3.3 (`VERIFIED_STATIC` executable check, not an Apple build) |
+| `check_apple_hako_activity.py` | `ConnectionDataModel.observe()` `.task` in both Hako builds and upstream, `pendingSettingsPage` env/assignment | PASS (`VERIFIED_STATIC`) |
+| `test_check_apple_hako_activity.py` | positive + 3 mutations | every negative case failed as designed |
+| `check_apple_hako_ui_repairs.py` | 13 source-shape checks for the audited Hako UI repairs | `PASS 13 FAIL 0` (`VERIFIED_STATIC`) |
+| `test_check_apple_hako_ui_repairs.py` | positive + 20 mutations | every negative case failed as designed |
+| selected `audit_apple_ui_boundary.py --only` checks | reverse dependency, duplicates, project membership, form-page rule, page coverage, feature preservation, reverse-routing derived, Hako type callers | all PASS at the task target |
+| `check_swift_structure.py <changed files>` | delimiter/`#if` balance | balanced for all changed Swift files |
+| `check_hako_macos_parse.py --platform ios/macos` | platform condition decisions in HakoStyle | `checked=56 errors=0 undecidable=0` on both |
+
+**Boundaries.** These gates read source shape; they do not type-check Swift, link Libbox, render
+UI or prove device callbacks. The host has no Xcode/Libbox/Xcodebuild; CI build evidence and the
+no-device gaps are in the task ledger (`IOS-FI-01`/`IOS-FI-04`). The older full-audit reds
+documented above (`audit_hako_lossless_parity.py` token-set artifact, tvOS no-condition-table
+gates, and the stale upstream-ref comparisons) were not changed or claimed green by this task.

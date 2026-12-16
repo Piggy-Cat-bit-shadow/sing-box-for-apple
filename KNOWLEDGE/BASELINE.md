@@ -1,5 +1,28 @@
 # Baseline
 
+## Task-scoped evidence refresh - 2026-12-16 (iPhone self-signed profile import and Hako UI audit)
+
+This is a **task-scoped evidence refresh**, not a full re-baseline of the 2026-10-12 knowledge
+line. The broad Production Baseline below (`5cab4ec5bcb405265e077f8bdb6e287101af4405`) remains
+unchanged; the historical sections are kept as history. The next full refresh must re-derive the
+delta (235 commits / 466 files at the 2026-12-16 check) instead of treating this section as
+complete coverage.
+
+- **Evidence target:** `cf9453dbfea9aea6386857141a94978040b28fd7` on `main`, which includes
+  `2285d4f7b9bb29e6bcb9065db615017afc897e46` (iPhone self-signed profile import) and
+  `05a423d4a8442f4c884d17b0ea7490f040f8b3bd` (ConnectionDataModel observer / pendingSettingsPage
+  routing), plus `cf9453d` (full Hako UI audit repairs). Verified source directly at those commits
+  (`VERIFIED_SOURCE`).
+- **Scope refreshed:** only the affected domains, recorded in
+  `modules/subscription-profile.md` (2026-12-16 section), `modules/hako-ui.md` (2026-12-16
+  section), `modules/tests-audits.md` (2026-12-16 section), `ACCEPTANCE.md` (2026-12-16 section)
+  and `COMMIT-INDEX.md` (2026-12-16 section).
+- **Evidence boundary:** static gates and a host-side Swift staging test are `VERIFIED_STATIC` /
+  executable host checks; Apple builds and device UI belong to the task ledger's CI/device
+  evidence. No physical iPhone/iPad/Mac was available on the construction host, so the self-signed
+  install, Files/iCloud provider callbacks and in-app tap-to-pick remain `NEEDS_DEVICE`. Do not
+  promote static checks or CI compilation to device behavior.
+
 ## Read this first: the knowledge base now describes the live product line
 
 **Refreshed 2026-10-12** by an explicit Knowledge Refresh (`REFRESH.md`). Verified with a live
