@@ -16,6 +16,7 @@ Inspect diffs and final source before reusing a conclusion.
 | `cf9453d` | full Hako UI audit repairs (remote import, remote-control Home, legacy picker add, cards/proxy, logs, terminal, Taildrop, On Demand, Activity/Proxies state, report/USBIP); shared reviewed-list changes | FIX, UI, AUDIT, FORK-OWNED |
 | `4a7dc8e` | review follow-up: connection-generation latency tokens, expansion operation identity, staged import cleanup on exit/late staging; `GroupActionStateTests` | FIX, UI, TESTS, FORK-OWNED |
 | `72bf368` | second review follow-up: confirmed expansion rollback on double failure, save/exit staging cleanup ordering, two more gate negatives | FIX, UI, TESTS, FORK-OWNED |
+| `9ed67b2` | third review follow-up: Create disabled while staging, replacement cleanup deferred during save, host save-A/replacement-B counterexample | FIX, UI, TESTS, FORK-OWNED |
 
 The task-scoped sections in `modules/subscription-profile.md`, `modules/hako-ui.md`,
 `modules/tests-audits.md` and `ACCEPTANCE.md` record the evidence and boundaries; the broad

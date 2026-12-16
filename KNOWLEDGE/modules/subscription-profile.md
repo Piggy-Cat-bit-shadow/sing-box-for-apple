@@ -32,7 +32,7 @@ miss is why those labels rendered English without any error.
 
 ## 2026-12-16 task-scoped refresh: iPhone self-signed profile import
 
-**Scope and target.** This section is a task-scoped update at `72bf3685b808b3e02beb8d921e706264b130dcf5`
+**Scope and target.** This section is a task-scoped update at `9ed67b24ff3fffa573478a5ebe79844adbda9d23`
 (including `2285d4f7b9bb29e6bcb9065db615017afc897e46` and the `cf9453d` Hako repair), not a full re-baseline of the knowledge
 line. Source, project tree and executable gates are the evidence; no physical iPhone/iPad/Mac was
 present on the construction host (`NEEDS_DEVICE`).
@@ -68,7 +68,9 @@ present on the construction host (`NEEDS_DEVICE`).
   finishes after the editor has already disappeared (`HakoNewProfileView` generation/visibility
   guard in `4a7dc8e`). If a save is already running when the editor disappears, cleanup waits
   until `viewModel.isSaving` becomes false, so the save's asynchronous read cannot race the
-  staged copy's deletion (`72bf368`).
+  staged copy's deletion (`72bf368`). Selecting a replacement file disables Create while staging;
+  if a save captured the previous copy before the replacement finishes, removal of that previous
+  copy is deferred until the save ends (`9ed67b2`).
 
 ### Preserved behavior and changed boundaries
 
@@ -95,7 +97,8 @@ present on the construction host (`NEEDS_DEVICE`).
 |---|---|---|
 | `scripts/dev/check_apple_profile_import.py` | 6 checks PASS: copy-mode picker, Hako import/manual entries, shared save helper, sandbox access helper, upstream iPad/macOS picker preserved | `VERIFIED_STATIC` |
 | `scripts/dev/test_check_apple_profile_import.py` | positive + 6 negative mutations behaved as designed | `VERIFIED_STATIC` |
-| `check_apple_hako_ui_repairs.py` / `test_...` (follow-up `4a7dc8e`/`72bf368`) | 14 checks PASS incl. staged-import exit/save cleanup; positive + 25 negative mutations | `VERIFIED_STATIC` |
+| `check_apple_hako_ui_repairs.py` / `test_...` (follow-up `4a7dc8e`/`72bf368`/`9ed67b2`) | 15 checks PASS incl. staged-import exit/save/swap cleanup; positive + 27 negative mutations | `VERIFIED_STATIC` |
+| Host `test_imported_file_staging.swift` (`9ed67b2`) | 7 checks PASS, incl. save-captured A remaining readable while replacement B completes | `VERIFIED_HOST` |
 | `Tests/HakoSubscriptionUsage/Tests/CoreTests/GroupActionStateTests.swift` | old latency completion cannot clear a post-reconnect test; first expand failure cannot clear the third request; double failure restores server-confirmed expansion; stream overlay/confirmation (5 tests); added to the CI-run HakoSubscriptionUsage suite | `VERIFIED_UNIT` when the suite runs on macOS CI |
 | `scripts/dev/test_imported_file_staging.swift` (Swift 6.3.3 on the Windows host) | staging/ownership/cleanup executable check PASS | host executable check |
 | `audit_apple_ui_boundary.py --only form-pages-are-not-embedded` | PASS; profile editor is presented outside the modal Form | `VERIFIED_STATIC` |

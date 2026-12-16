@@ -152,7 +152,7 @@ The enforced gate on the same tree (`audit_apple_ui_boundary.py` check
 
 ## 2026-12-16 task-scoped refresh: full Hako UI audit repairs
 
-**Scope and target.** This is a task-scoped update at `72bf3685b808b3e02beb8d921e706264b130dcf5`
+**Scope and target.** This is a task-scoped update at `9ed67b24ff3fffa573478a5ebe79844adbda9d23`
 on `main` (with `cf9453d`, `05a423d` and `2285d4f` in its chain), not a full re-baseline of the
 2026-10-12 knowledge line. At the target the Hako directory contains **56** Swift files;
 `HakoStyle/` remains the iPhone-only presentation boundary and `SFI/HakoPhoneRootView.swift` the
@@ -211,16 +211,21 @@ wiring/state defects that static parity did not catch:
   waits while `viewModel.isSaving` is true, so the save's asynchronous read cannot race deletion
   of the staged JSON copy. The Hako gate adds `profile-save-exit-race` and
   `expand-confirmed-rollback` negatives (25 total).
+- **Third review follow-up in `9ed67b2`:** Create is disabled while a replacement JSON is staging,
+  and when a replacement finishes while a save is running, removal of the saved-captured previous
+  copy waits for `viewModel.isSaving` to end; host staging test adds the save-A/replacement-B
+  counterexample (7 checks). Hako gate adds `profile-swap-create-gate` and
+  `profile-swap-cleanup-defer` negatives (27 total).
 
 ### Evidence and limits
 
-- New gate `scripts/dev/check_apple_hako_ui_repairs.py`: **14 checks PASS** (remote import sheet,
+- New gate `scripts/dev/check_apple_hako_ui_repairs.py`: **15 checks PASS** (remote import sheet,
   remote-control Home, legacy picker Add, home proxy/cards, logs export/search, terminal loading/
   theme, Ghostty symbol bar, profile failure/edit tracking, tunnel/font/USBIP, Taildrop single
   alert, On Demand rules, Activity/Proxies disconnect and rollback, hang report metadata,
   profile-import staging lifetime).
 - Its negative suite `scripts/dev/test_check_apple_hako_ui_repairs.py` runs the positive tree plus
-  **25 mutations**, each failing the gate as designed.
+  **27 mutations**, each failing the gate as designed.
 - Existing `check_apple_hako_activity.py` (observer and pendingSettingsPage) and its 3 negative
   cases still pass; profile-import gate and negative suite still pass; selected boundary audits
   (`no-reverse-dependency`, `shared-declaration-duplicates`, `project-membership`,

@@ -2,7 +2,7 @@
 
 ## 2026-12-16 task-scoped evidence (iPhone self-signed import + Hako UI audit)
 
-This section records the task-scoped refresh at `72bf3685b808b3e02beb8d921e706264b130dcf5`
+This section records the task-scoped refresh at `9ed67b24ff3fffa573478a5ebe79844adbda9d23`
 (same tree as parent pin consumption); it does not retroactively replace the 2026-10-12 baseline
 measurements below.
 
@@ -12,7 +12,8 @@ measurements below.
 | `test_check_apple_profile_import.py` | positive + 6 negative cases as designed | `VERIFIED_STATIC` |
 | `test_imported_file_staging.swift` | PASS 6 checks (Swift 6.3.3 on the Windows host) | host executable check |
 | `check_apple_hako_activity.py` / negative suite | PASS / positive + 3 mutations as designed | `VERIFIED_STATIC` |
-| `check_apple_hako_ui_repairs.py` / negative suite | PASS 14 / positive + 25 mutations as designed | `VERIFIED_STATIC` |
+| `check_apple_hako_ui_repairs.py` / negative suite | PASS 15 / positive + 27 mutations as designed | `VERIFIED_STATIC` |
+| Host `test_imported_file_staging.swift` | PASS 7 checks incl. save-captured A vs replacement B completion | `VERIFIED_HOST` |
 | `GroupActionStateTests` (HakoSubscriptionUsage CoreTests) | old latency token/new-test, first-expand/third-request, double-failure confirmed rollback, stream overlay (5 tests) | `VERIFIED_UNIT` once the macOS CI suite runs at the target; prior candidate's suite result recorded in task ledger |
 | selected `audit_apple_ui_boundary.py --only` checks | PASS | `VERIFIED_STATIC` |
 | `check_swift_structure.py` on changed files | balanced | `VERIFIED_STATIC` |

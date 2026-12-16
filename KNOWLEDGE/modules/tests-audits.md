@@ -184,7 +184,7 @@ repository at all — no `.github/` directory exists.
 
 The section above is the 2026-10-12 baseline measurement and is kept as history. The
 self-signed import/Hako UI task added and ran these executable gates at
-`72bf3685b808b3e02beb8d921e706264b130dcf5`:
+`9ed67b24ff3fffa573478a5ebe79844adbda9d23`:
 
 | Gate / suite | What it checks | Result at task target |
 |---|---|---|
@@ -193,8 +193,9 @@ self-signed import/Hako UI task added and ran these executable gates at
 | `test_imported_file_staging.swift` | staging copy, ownership predicate, cleanup guard | PASS 6 checks with host Swift 6.3.3 (`VERIFIED_STATIC` executable check, not an Apple build) |
 | `check_apple_hako_activity.py` | `ConnectionDataModel.observe()` `.task` in both Hako builds and upstream, `pendingSettingsPage` env/assignment | PASS (`VERIFIED_STATIC`) |
 | `test_check_apple_hako_activity.py` | positive + 3 mutations | every negative case failed as designed |
-| `check_apple_hako_ui_repairs.py` | 14 source-shape checks for the audited Hako UI repairs, including staged-import lifetime | `PASS 14 FAIL 0` (`VERIFIED_STATIC`) |
-| `test_check_apple_hako_ui_repairs.py` | positive + 25 mutations | every negative case failed as designed |
+| `check_apple_hako_ui_repairs.py` | 15 source-shape checks for the audited Hako UI repairs, including staged-import lifetime/swap | `PASS 15 FAIL 0` (`VERIFIED_STATIC`) |
+| `test_check_apple_hako_ui_repairs.py` | positive + 27 mutations | every negative case failed as designed |
+| Host `test_imported_file_staging.swift` | 7 checks (staging read/write, cleanup, save-A/replacement-B order) | PASS |
 | `GroupActionStateTests` in `Tests/HakoSubscriptionUsage/Tests/CoreTests` | connection-generation latency tokens, expansion-request identity and double-failure confirmed rollback (5 tests) | part of the CI-run HakoSubscriptionUsage suite; CI evidence recorded in task ledger |
 | host Swift smoke of `Library/Network/GroupActionState.swift` | old latency token cannot clear new state; old expand failure cannot clear third request | PASS (host executable check) |
 | selected `audit_apple_ui_boundary.py --only` checks | reverse dependency, duplicates, project membership, form-page rule, page coverage, feature preservation, reverse-routing derived, Hako type callers | all PASS at the task target |

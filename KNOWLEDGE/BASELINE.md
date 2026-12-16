@@ -8,12 +8,12 @@ unchanged; the historical sections are kept as history. The next full refresh mu
 delta (235 commits / 466 files at the 2026-12-16 check) instead of treating this section as
 complete coverage.
 
-- **Evidence target:** `72bf3685b808b3e02beb8d921e706264b130dcf5` on `main`, which includes
+- **Evidence target:** `9ed67b24ff3fffa573478a5ebe79844adbda9d23` on `main`, which includes
   `2285d4f7b9bb29e6bcb9065db615017afc897e46` (iPhone self-signed profile import) and
   `05a423d4a8442f4c884d17b0ea7490f040f8b3bd` (ConnectionDataModel observer / pendingSettingsPage
   routing), `cf9453d` (full Hako UI audit repairs), and `4a7dc8e` (review follow-up: connection-
   generation latency tokens, expansion operation identity and confirmed rollback, staged import
-  cleanup after exit/save, regression suites). Verified source directly at those commits
+  cleanup after exit/save and safe file replacement during save, regression suites). Verified source directly at those commits
   (`VERIFIED_SOURCE`).
 - **Scope refreshed:** only the affected domains, recorded in
   `modules/subscription-profile.md` (2026-12-16 section), `modules/hako-ui.md` (2026-12-16
