@@ -23,6 +23,9 @@ public struct HakoNewProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @StateModel private var viewModel: NewProfileViewModel
     private var onSuccess: ((Profile) async -> Void)?
+    @State private var isViewVisible = false
+    @State private var stagingGeneration: UInt64 = 0
+    @State private var stagingTask: Task<Void, Never>?
 
     /// The two import requests are the shared view's own types, under the names its callers use.
     ///
@@ -206,6 +209,18 @@ public struct HakoNewProfileView: View {
             formContent
                 .disabled(viewModel.isSaving)
                 .alert($viewModel.alert)
+                .onAppear {
+                    isViewVisible = true
+                }
+                .onDisappear {
+                    isViewVisible = false
+                    stagingGeneration &+= 1
+                    stagingTask?.cancel()
+                    stagingTask = nil
+                    if !viewModel.pickerPresented {
+                        ImportedFileStaging.removeStagedFile(at: viewModel.fileURL)
+                    }
+                }
                 .onChangeCompat(of: viewModel.createSucceeded) { newValue in
                     if newValue {
                         ImportedFileStaging.removeStagedFile(at: viewModel.fileURL)
@@ -246,19 +261,34 @@ public struct HakoNewProfileView: View {
         #if os(iOS)
             private func handleFileSelection(_ urls: [URL]) {
                 guard let url = urls.first else { return }
-                Task { @MainActor in
+                stagingTask?.cancel()
+                stagingGeneration &+= 1
+                let generation = stagingGeneration
+                let task = Task { @MainActor in
+                    let stagedURL: URL
                     do {
-                        let stagedURL = try await BlockingIO.run {
+                        try Task.checkCancellation()
+                        stagedURL = try await BlockingIO.run {
                             try url.stageProfileImport(
                                 or: NSError(domain: "HakoNewProfileView", code: 0, userInfo: [NSLocalizedDescriptionKey: String(localized: "Missing access to selected file")])
                             )
                         }
-                        ImportedFileStaging.removeStagedFile(at: viewModel.fileURL)
-                        viewModel.fileURL = stagedURL
+                    } catch is CancellationError {
+                        return
                     } catch {
+                        guard isViewVisible, generation == stagingGeneration else { return }
                         viewModel.alert = AlertState(action: "read imported profile file", error: error)
+                        return
                     }
+                    guard !Task.isCancelled, isViewVisible, generation == stagingGeneration else {
+                        ImportedFileStaging.removeStagedFile(at: stagedURL)
+                        return
+                    }
+                    let previous = viewModel.fileURL
+                    viewModel.fileURL = stagedURL
+                    ImportedFileStaging.removeStagedFile(at: previous)
                 }
+                stagingTask = task
             }
         #endif
 

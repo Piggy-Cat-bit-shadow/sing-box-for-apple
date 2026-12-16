@@ -44,6 +44,9 @@ def main() -> int:
         ("activity-disconnect", "connection_view", "markServiceDisconnected()", "finishLoading()"),
         ("group-disconnect", "group_view", "markServiceDisconnected()", "finishLoading()"),
         ("group-selection-state", "group_model", "confirmedSelections", "pendingSelections"),
+        ("latency-generation", "group_action_state", "guard token.generation == generation", "guard true"),
+        ("expand-request-identity", "group_action_state", "current.requestID == requestID", "current.requestID != requestID"),
+        ("profile-exit-cleanup", "new_profile", "ImportedFileStaging.removeStagedFile(at: viewModel.fileURL)", "ImportedFileStaging.removeStagedFile(at: nil)"),
         ("report-hang", "crash_list", "kind: report.kind", "kind: nil"),
     ]
     failures: list[str] = []

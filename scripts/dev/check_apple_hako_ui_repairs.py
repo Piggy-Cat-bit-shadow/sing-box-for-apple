@@ -33,6 +33,7 @@ FILES = {
     "terminal_container": HAKO + "HakoTerminalSessionContainerView.swift",
     "ghostty": HAKO + "HakoGhosttyConfigurationView.swift",
     "edit_profile": HAKO + "HakoEditProfileView.swift",
+    "new_profile": HAKO + "HakoNewProfileView.swift",
     "packet_tunnel": HAKO + "HakoPacketTunnelView.swift",
     "font_picker": HAKO + "HakoFontPickerView.swift",
     "usbip": HAKO + "HakoUSBIPServerView.swift",
@@ -43,6 +44,7 @@ FILES = {
     "connection_model": "ApplicationLibrary/Views/Connections/ConnectionListViewModel.swift",
     "group_view": HAKO + "HakoGroupListView.swift",
     "group_model": "ApplicationLibrary/Views/Groups/GroupListViewModel.swift",
+    "group_action_state": "Library/Network/GroupActionState.swift",
     "group_row": HAKO + "HakoData.swift",
     "environment": "Library/Network/ExtensionEnvironments.swift",
     "report_shared": HAKO + "HakoReportShared.swift",
@@ -93,7 +95,7 @@ def evaluate(root: str) -> tuple[list[str], list[str], list[str]]:
         src = {key: read(root, relative) for key, relative in FILES.items()}
         shared = {
             key: read(root, FILES[key], None)
-            for key in ("taildrop_shared", "connection_model", "group_model", "environment")
+            for key in ("taildrop_shared", "connection_model", "group_model", "group_action_state", "environment")
         }
         crash_list_raw = read(root, FILES["crash_list"], None)
     except (OSError, UnicodeDecodeError, swift_directives.DirectiveError) as error:
@@ -191,16 +193,33 @@ def evaluate(root: str) -> tuple[list[str], list[str], list[str]]:
           and "commandClient.isConnected" in src["group_view"]
           and "func markServiceDisconnected()" in shared["group_model"]
           and "confirmedSelections" in shared["group_model"]
-          and "testingGroupCounts" in shared["group_model"]
-          and "testingItemCounts" in shared["group_model"]
+          and "latencyTests" in shared["group_model"]
+          and "expandRequests" in shared["group_model"]
+          and "requestID: UInt64" in shared["group_model"]
           and "restoreConfirmedSelection" in shared["group_model"]
-          and "previous: Bool" in shared["group_model"]
+          and "LatencyTestTracker" in shared["group_action_state"]
+          and "GroupExpandRequestTracker" in shared["group_action_state"]
+          and "guard token.generation == generation" in shared["group_action_state"]
+          and "fail(requestID:" in shared["group_action_state"]
+          and "current.requestID == requestID" in shared["group_action_state"]
+          and "begin(groupTag:" in shared["group_action_state"]
           and "searchCollapsedGroups" in src["group_view"]
           and "isMemberOnlyMatch" in src["group_view"]
           and "groupSearchText" in src["group_view"]
           and "groupSearchText" in shared["environment"]
           and "isEnabled: !isTesting" in src["group_row"],
           "activity/proxies clear on loss, roll back optimistic state, count overlapping tests and keep filter state")
+    check("profile-import-lifetime",
+          ".onAppear" in src["new_profile"]
+          and ".onDisappear" in src["new_profile"]
+          and "if !viewModel.pickerPresented" in src["new_profile"]
+          and "ImportedFileStaging.removeStagedFile(at: viewModel.fileURL)" in src["new_profile"]
+          and "stagingGeneration &+= 1" in src["new_profile"]
+          and "Task.isCancelled, isViewVisible, generation == stagingGeneration" in src["new_profile"]
+          and "ImportedFileStaging.removeStagedFile(at: stagedURL)" in src["new_profile"]
+          and "let previous = viewModel.fileURL" in src["new_profile"]
+          and "ImportedFileStaging.removeStagedFile(at: previous)" in src["new_profile"],
+          "manual-create JSON staging is cleaned on exit and when staging finishes after exit")
     check("report-hang",
           "var kind: String? = nil" in src["report_shared"]
           and "CrashReportMetadata.hangKind" in src["report_shared"]

@@ -40,6 +40,8 @@ core=(
     "Library/Database/RemoteProviderRefreshReport.swift"
     "Library/Database/RemoteProfileUpdateReport.swift"
     "Library/Database/ConfigurationDocuments.swift"
+    # Pure group-action state: latency-test generation/counts and expansion-request identity.
+    "Library/Network/GroupActionState.swift"
     # The ownership contract. `RemoteRefreshApplier` is compiled into the subscription-usage tests
     # and names these types, so they are linked here as well as into the contract package below.
     "Library/Network/CommandScope.swift"

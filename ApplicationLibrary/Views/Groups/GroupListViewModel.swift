@@ -15,16 +15,14 @@ public class GroupListViewModel: BaseViewModel {
     /// spinner on the row, which is why the set exists here rather than in the page.
     public var testingItems: Set<String> = []
 
-    @PerceptionIgnored private var pendingExpands: [String: Bool] = [:]
+    @PerceptionIgnored private var expandRequests = GroupExpandRequestTracker()
     /// The last selection the daemon or a read-back actually confirmed, per group. An optimistic
     /// tap overlays the row, but a rejected or failed attempt must restore this confirmed value,
     /// not an earlier optimistic tap.
     @PerceptionIgnored private var confirmedSelections: [String: String] = [:]
-    /// In-flight latency tests per group/member. Heat-map rows can overlap a group sweep and
-    /// individual tests can overlap each other, so a plain Set removed the spinner when the first
-    /// of two overlapping tests finished.
-    @PerceptionIgnored private var testingGroupCounts: [String: Int] = [:]
-    @PerceptionIgnored private var testingItemCounts: [String: Int] = [:]
+    /// In-flight latency tests with a connection generation, so an old completion cannot clear a
+    /// newer test's spinner after disconnect/reconnect.
+    @PerceptionIgnored private var latencyTests = LatencyTestTracker()
     /// The latest selection attempt per group.
     ///
     /// A group tag could not tell two attempts apart: `pendingSelections[groupTag]` was overwritten
@@ -66,11 +64,11 @@ public class GroupListViewModel: BaseViewModel {
                     newGroups[index].selected = pending.outboundTag
                 }
             }
-            if let pendingExpand = pendingExpands[tag] {
-                if newGroups[index].isExpand == pendingExpand {
-                    pendingExpands.removeValue(forKey: tag)
+            if let pendingExpand = expandRequests.pendingRequest(for: tag) {
+                if newGroups[index].isExpand == pendingExpand.isExpand {
+                    _ = expandRequests.confirmFromStream(groupTag: tag, isExpand: pendingExpand.isExpand)
                 } else {
-                    newGroups[index].isExpand = pendingExpand
+                    newGroups[index].isExpand = pendingExpand.isExpand
                 }
             }
         }
@@ -178,19 +176,18 @@ public class GroupListViewModel: BaseViewModel {
             groups[index].isExpand.toggle()
         }
         let isExpand = groups[index].isExpand
-        pendingExpands[groupTag] = isExpand
+        let requestID = expandRequests.begin(groupTag: groupTag, isExpand: isExpand)
         Task {
-            await setGroupExpand(tag: groupTag, isExpand: isExpand, previous: previous)
+            await setGroupExpand(tag: groupTag, isExpand: isExpand, previous: previous, requestID: requestID)
         }
     }
 
-    private nonisolated func setGroupExpand(tag: String, isExpand: Bool, previous: Bool) async {
+    private nonisolated func setGroupExpand(tag: String, isExpand: Bool, previous: Bool, requestID: UInt64) async {
         do {
             try CommandTarget.standaloneClient().setGroupExpand(tag, isExpand)
         } catch {
             await MainActor.run {
-                if pendingExpands[tag] == isExpand {
-                    pendingExpands.removeValue(forKey: tag)
+                if expandRequests.fail(requestID: requestID, groupTag: tag) {
                     if let index = groups.firstIndex(where: { $0.tag == tag }) {
                         groups[index].isExpand = previous
                     }
@@ -204,11 +201,9 @@ public class GroupListViewModel: BaseViewModel {
     /// and in-flight state so the page and Home's shortcut do not keep showing dead data.
     public func markServiceDisconnected() {
         groups = []
-        testingGroups.removeAll()
-        testingItems.removeAll()
-        testingGroupCounts.removeAll()
-        testingItemCounts.removeAll()
-        pendingExpands.removeAll()
+        latencyTests.resetForNewConnection()
+        syncTestingState()
+        expandRequests.clearForNewConnection()
         confirmedSelections.removeAll()
         for task in selectionTasks.values {
             task.cancel()
@@ -219,50 +214,38 @@ public class GroupListViewModel: BaseViewModel {
     }
 
     public func performGroupURLTest(_ groupTag: String) {
-        testingGroupCounts[groupTag, default: 0] += 1
-        testingGroups.insert(groupTag)
         // A group test measures every member, so the members are marked as well: the header alone
         // cannot show which of a hundred and thirty-seven rows is being worked through. The set is
         // captured before the task starts so the same members are cleared even if the group's list
         // changes while the sweep is running.
         let members = groups.first { $0.tag == groupTag }?.items.map(\.tag) ?? []
-        for member in members {
-            testingItemCounts[member, default: 0] += 1
-            testingItems.insert(member)
-        }
+        let token = latencyTests.beginGroup(groupTag, members: members)
+        syncTestingState()
         Task {
             await doURLTest(tag: groupTag)
-            let groupRemaining = (testingGroupCounts[groupTag] ?? 0) - 1
-            if groupRemaining <= 0 {
-                testingGroupCounts.removeValue(forKey: groupTag)
-                testingGroups.remove(groupTag)
-            } else {
-                testingGroupCounts[groupTag] = groupRemaining
-            }
-            for member in members {
-                let remaining = (testingItemCounts[member] ?? 0) - 1
-                if remaining <= 0 {
-                    testingItemCounts.removeValue(forKey: member)
-                    testingItems.remove(member)
-                } else {
-                    testingItemCounts[member] = remaining
-                }
-            }
+            latencyTests.endGroup(groupTag, members: members, token: token)
+            syncTestingState()
         }
     }
 
     public func performURLTest(_ tag: String) {
-        testingItemCounts[tag, default: 0] += 1
-        testingItems.insert(tag)
+        let token = latencyTests.beginItem(tag)
+        syncTestingState()
         Task {
             await doURLTest(tag: tag)
-            let remaining = (testingItemCounts[tag] ?? 0) - 1
-            if remaining <= 0 {
-                testingItemCounts.removeValue(forKey: tag)
-                testingItems.remove(tag)
-            } else {
-                testingItemCounts[tag] = remaining
-            }
+            latencyTests.endItem(tag, token: token)
+            syncTestingState()
+        }
+    }
+
+    private func syncTestingState() {
+        let groups = latencyTests.testingGroups
+        if testingGroups != groups {
+            testingGroups = groups
+        }
+        let items = latencyTests.testingItems
+        if testingItems != items {
+            testingItems = items
         }
     }
 
