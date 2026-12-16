@@ -26,6 +26,7 @@ public struct HakoNewProfileView: View {
     @State private var isViewVisible = false
     @State private var stagingGeneration: UInt64 = 0
     @State private var stagingTask: Task<Void, Never>?
+    @State private var isStagingFile = false
 
     /// The two import requests are the shared view's own types, under the names its callers use.
     ///
@@ -165,7 +166,7 @@ public struct HakoNewProfileView: View {
                 // No card: the review asked for the primary button to sit on the page's own
                 // background rather than inside a white row that exists only to hold it.
                 Section {
-                    if !viewModel.isSaving {
+                    if !viewModel.isSaving, !isStagingFile {
                         FormButton {
                             viewModel.isSaving = true
                             Task {
@@ -207,7 +208,7 @@ public struct HakoNewProfileView: View {
 
         private var iOSBody: some View {
             formContent
-                .disabled(viewModel.isSaving)
+                .disabled(viewModel.isSaving || isStagingFile)
                 .alert($viewModel.alert)
                 .onAppear {
                     isViewVisible = true
@@ -276,7 +277,13 @@ public struct HakoNewProfileView: View {
                 stagingTask?.cancel()
                 stagingGeneration &+= 1
                 let generation = stagingGeneration
+                isStagingFile = true
                 let task = Task { @MainActor in
+                    defer {
+                        if generation == stagingGeneration {
+                            isStagingFile = false
+                        }
+                    }
                     let stagedURL: URL
                     do {
                         try Task.checkCancellation()
@@ -298,7 +305,17 @@ public struct HakoNewProfileView: View {
                     }
                     let previous = viewModel.fileURL
                     viewModel.fileURL = stagedURL
-                    ImportedFileStaging.removeStagedFile(at: previous)
+                    if ImportedFileStaging.shouldDeferReplacedCleanup(isSaving: viewModel.isSaving) {
+                        // A save may have captured `previous` before this replacement finished.
+                        Task { @MainActor in
+                            while viewModel.isSaving {
+                                try? await Task.sleep(nanoseconds: 50_000_000)
+                            }
+                            ImportedFileStaging.removeStagedFile(at: previous)
+                        }
+                    } else {
+                        ImportedFileStaging.removeStagedFile(at: previous)
+                    }
                 }
                 stagingTask = task
             }

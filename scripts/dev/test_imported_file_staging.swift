@@ -58,6 +58,24 @@ struct ImportedFileStagingTests {
         ImportedFileStaging.removeStagedFile(at: root, root: root)
         precondition(fm.fileExists(atPath: root.path), "cleanup removed the staging root itself")
 
-        print("PASS ImportedFileStaging: 6 checks")
+        // Save captured A, then a replacement B finishes while the save is still running:
+        // A must remain readable until the save completes, even though B is now current.
+        let stagedA = try ImportedFileStaging.write(Data("A".utf8), sourceFileName: "A.json", root: root)
+        let stagedB = try ImportedFileStaging.write(Data("B".utf8), sourceFileName: "B.json", root: root)
+        let saveCapturedA = stagedA
+        let shouldDeferReplacementRemoval = ImportedFileStaging.shouldDeferReplacedCleanup(isSaving: true)
+        precondition(shouldDeferReplacementRemoval)
+        if !shouldDeferReplacementRemoval {
+            ImportedFileStaging.removeStagedFile(at: saveCapturedA, root: root)
+        }
+        let savedData = try Data(contentsOf: saveCapturedA)
+        precondition(savedData == Data("A".utf8),
+                     "replacement cleanup deleted the file a save had captured")
+        ImportedFileStaging.removeStagedFile(at: saveCapturedA, root: root)
+        precondition(!fm.fileExists(atPath: saveCapturedA.path))
+        precondition(fm.fileExists(atPath: stagedB.path))
+        ImportedFileStaging.removeStagedFile(at: stagedB, root: root)
+
+        print("PASS ImportedFileStaging: 7 checks")
     }
 }

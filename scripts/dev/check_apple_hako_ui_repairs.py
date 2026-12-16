@@ -224,6 +224,15 @@ def evaluate(root: str) -> tuple[list[str], list[str], list[str]]:
           and "let previous = viewModel.fileURL" in src["new_profile"]
           and "ImportedFileStaging.removeStagedFile(at: previous)" in src["new_profile"],
           "manual-create JSON staging is cleaned on exit, after a running save finishes, and when staging finishes after exit")
+    check("profile-staging-swap",
+          "isStagingFile = true" in src["new_profile"]
+          and "if !viewModel.isSaving, !isStagingFile" in src["new_profile"]
+          and ".disabled(viewModel.isSaving || isStagingFile)" in src["new_profile"]
+          and "shouldDeferReplacedCleanup(isSaving: viewModel.isSaving)" in src["new_profile"]
+          and "while viewModel.isSaving" in src["new_profile"]
+          and "ImportedFileStaging.removeStagedFile(at: previous)" in src["new_profile"]
+          and "if generation == stagingGeneration" in src["new_profile"],
+          "file replacement disables Create while staging and defers the old copy's cleanup during a save")
     check("report-hang",
           "var kind: String? = nil" in src["report_shared"]
           and "CrashReportMetadata.hangKind" in src["report_shared"]

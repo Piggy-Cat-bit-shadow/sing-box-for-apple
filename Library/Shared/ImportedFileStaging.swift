@@ -11,6 +11,12 @@ import Foundation
 public enum ImportedFileStaging {
     public static let directoryName = "ProfileImports"
 
+    /// A save may still be reading the previous staged copy while a replacement selection finishes.
+    /// In that case the replaced copy must stay on disk until the save has completed.
+    public static func shouldDeferReplacedCleanup(isSaving: Bool) -> Bool {
+        isSaving
+    }
+
     public static func stagingRoot(in temporaryDirectory: URL = FileManager.default.temporaryDirectory) -> URL {
         temporaryDirectory.appendingPathComponent(directoryName, isDirectory: true)
     }

@@ -49,6 +49,8 @@ def main() -> int:
         ("expand-confirmed-rollback", "group_model", "expandRequests.confirmedValue(for: tag) ?? previous", "previous"),
         ("profile-exit-cleanup", "new_profile", "guard !viewModel.pickerPresented else { return }", "guard true else { return }"),
         ("profile-save-exit-race", "new_profile", "while viewModel.isSaving", "if false"),
+        ("profile-swap-create-gate", "new_profile", "if !viewModel.isSaving, !isStagingFile", "if !viewModel.isSaving"),
+        ("profile-swap-cleanup-defer", "new_profile", "shouldDeferReplacedCleanup(isSaving: viewModel.isSaving)", "false"),
         ("report-hang", "crash_list", "kind: report.kind", "kind: nil"),
     ]
     failures: list[str] = []
