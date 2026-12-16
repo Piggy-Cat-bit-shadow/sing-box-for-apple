@@ -184,7 +184,7 @@ repository at all — no `.github/` directory exists.
 
 The section above is the 2026-10-12 baseline measurement and is kept as history. The
 self-signed import/Hako UI task added and ran these executable gates at
-`4a7dc8e9978b2e308c30b9e7a1510c3d57274e0c`:
+`72bf3685b808b3e02beb8d921e706264b130dcf5`:
 
 | Gate / suite | What it checks | Result at task target |
 |---|---|---|
@@ -194,8 +194,8 @@ self-signed import/Hako UI task added and ran these executable gates at
 | `check_apple_hako_activity.py` | `ConnectionDataModel.observe()` `.task` in both Hako builds and upstream, `pendingSettingsPage` env/assignment | PASS (`VERIFIED_STATIC`) |
 | `test_check_apple_hako_activity.py` | positive + 3 mutations | every negative case failed as designed |
 | `check_apple_hako_ui_repairs.py` | 14 source-shape checks for the audited Hako UI repairs, including staged-import lifetime | `PASS 14 FAIL 0` (`VERIFIED_STATIC`) |
-| `test_check_apple_hako_ui_repairs.py` | positive + 23 mutations | every negative case failed as designed |
-| `GroupActionStateTests` in `Tests/HakoSubscriptionUsage/Tests/CoreTests` | connection-generation latency tokens and expansion-request identity | part of the CI-run HakoSubscriptionUsage suite; old-token and old-expand failure cases added |
+| `test_check_apple_hako_ui_repairs.py` | positive + 25 mutations | every negative case failed as designed |
+| `GroupActionStateTests` in `Tests/HakoSubscriptionUsage/Tests/CoreTests` | connection-generation latency tokens, expansion-request identity and double-failure confirmed rollback (5 tests) | part of the CI-run HakoSubscriptionUsage suite; CI evidence recorded in task ledger |
 | host Swift smoke of `Library/Network/GroupActionState.swift` | old latency token cannot clear new state; old expand failure cannot clear third request | PASS (host executable check) |
 | selected `audit_apple_ui_boundary.py --only` checks | reverse dependency, duplicates, project membership, form-page rule, page coverage, feature preservation, reverse-routing derived, Hako type callers | all PASS at the task target |
 | `check_swift_structure.py <changed files>` | delimiter/`#if` balance | balanced for all changed Swift files |
