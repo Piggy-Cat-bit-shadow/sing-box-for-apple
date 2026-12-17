@@ -93,13 +93,17 @@ public final class Connection: Identifiable {
         )
     }
 
+    /// Upstream's value-type initializer, kept alongside the fixture-capable designated one.
+    convenience init(_ value: Libbox.Connection) {
+        self.init(id: value.id, value: value)
+    }
+
     func update(_ value: Libbox.Connection) {
         guard let previous = self.value else {
             self.value = value
             return
         }
-        guard previous.closedAt == 0 else { return }
-        if value.closedAt != 0 ||
+        if previous.closedAt != value.closedAt ||
             previous.uplink != value.uplink ||
             previous.downlink != value.downlink ||
             previous.uplinkTotal != value.uplinkTotal ||

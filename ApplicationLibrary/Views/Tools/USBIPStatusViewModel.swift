@@ -81,7 +81,7 @@ public final class USBIPStatusViewModel: BaseViewModel {
                     try? subscription?.close()
                     return
                 }
-                guard self.ownership.isCurrent(token) else {
+                guard self.ownership.isCurrent(token), self.isSubscribed else {
                     // Cancelled while the handle was being created. See `SubscriptionOwnership`.
                     try? subscription?.close()
                     return
@@ -100,6 +100,10 @@ public final class USBIPStatusViewModel: BaseViewModel {
                     .log("usbip", message: error.localizedDescription)
             }
         }
+    }
+
+    deinit {
+        try? statusSubscription?.close()
     }
 
     public func cancel() {

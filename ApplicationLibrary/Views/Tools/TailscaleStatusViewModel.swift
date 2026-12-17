@@ -98,7 +98,7 @@ public final class TailscaleStatusViewModel: BaseViewModel {
                     try? subscription?.close()
                     return
                 }
-                guard self.ownership.isCurrent(token) else {
+                guard self.ownership.isCurrent(token), self.isSubscribed else {
                     // `cancel()` ran while the core was producing this handle. Adopting it now would
                     // leave a live stream nothing can close, which is how every visit to the tools
                     // page used to leave one behind.
@@ -117,6 +117,10 @@ public final class TailscaleStatusViewModel: BaseViewModel {
                 failure.log("tailscale", message: error.localizedDescription)
             }
         }
+    }
+
+    deinit {
+        try? statusSubscription?.close()
     }
 
     public func cancel() {

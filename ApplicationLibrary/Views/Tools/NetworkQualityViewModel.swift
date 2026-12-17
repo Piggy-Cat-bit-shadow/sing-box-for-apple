@@ -154,7 +154,7 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
                         try? session?.close()
                         return
                     }
-                    guard self.ownership.isCurrent(token) else {
+                    guard self.ownership.isCurrent(token), self.isRunning else {
                         // `cancel()` ran while the core was producing the session. Adopting it now
                         // would leave a running test nothing can stop - and unlike a status stream,
                         // this one puts traffic on the wire.
@@ -200,6 +200,12 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
         self.uploadRPMAccuracy = uploadRPMAccuracy
     }
 
+    deinit {
+        try? nqSession?.close()
+        runningTask?.cancel()
+        standaloneTest?.cancel()
+    }
+
     public func cancel() {
         ownership.invalidate()
         try? nqSession?.close()
@@ -219,35 +225,16 @@ public final class NetworkQualityViewModel: BaseViewModel, OutboundSelectable {
         }
 
         func onProgress(_ progress: NetworkQualityProgress) {
-            let phase = progress.phase
-            let idleLatencyMs = progress.idleLatencyMs
-            let downloadCapacity = progress.downloadCapacity
-            let uploadCapacity = progress.uploadCapacity
-            let downloadRPM = progress.downloadRPM
-            let uploadRPM = progress.uploadRPM
-            let downloadCapacityAccuracy = progress.downloadCapacityAccuracy
-            let uploadCapacityAccuracy = progress.uploadCapacityAccuracy
-            let downloadRPMAccuracy = progress.downloadRPMAccuracy
-            let uploadRPMAccuracy = progress.uploadRPMAccuracy
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isRunning else { return }
-                viewModel.applyMetrics(phase: phase, idleLatencyMs: idleLatencyMs, downloadCapacity: downloadCapacity, uploadCapacity: uploadCapacity, downloadRPM: downloadRPM, uploadRPM: uploadRPM, downloadCapacityAccuracy: downloadCapacityAccuracy, uploadCapacityAccuracy: uploadCapacityAccuracy, downloadRPMAccuracy: downloadRPMAccuracy, uploadRPMAccuracy: uploadRPMAccuracy)
+                viewModel.applyMetrics(phase: progress.phase, idleLatencyMs: progress.idleLatencyMs, downloadCapacity: progress.downloadCapacity, uploadCapacity: progress.uploadCapacity, downloadRPM: progress.downloadRPM, uploadRPM: progress.uploadRPM, downloadCapacityAccuracy: progress.downloadCapacityAccuracy, uploadCapacityAccuracy: progress.uploadCapacityAccuracy, downloadRPMAccuracy: progress.downloadRPMAccuracy, uploadRPMAccuracy: progress.uploadRPMAccuracy)
             }
         }
 
         func onResult(_ result: NetworkQualityResult) {
-            let idleLatencyMs = result.idleLatencyMs
-            let downloadCapacity = result.downloadCapacity
-            let uploadCapacity = result.uploadCapacity
-            let downloadRPM = result.downloadRPM
-            let uploadRPM = result.uploadRPM
-            let downloadCapacityAccuracy = result.downloadCapacityAccuracy
-            let uploadCapacityAccuracy = result.uploadCapacityAccuracy
-            let downloadRPMAccuracy = result.downloadRPMAccuracy
-            let uploadRPMAccuracy = result.uploadRPMAccuracy
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isRunning else { return }
-                viewModel.applyMetrics(phase: NetworkQualityPhaseDone, idleLatencyMs: idleLatencyMs, downloadCapacity: downloadCapacity, uploadCapacity: uploadCapacity, downloadRPM: downloadRPM, uploadRPM: uploadRPM, downloadCapacityAccuracy: downloadCapacityAccuracy, uploadCapacityAccuracy: uploadCapacityAccuracy, downloadRPMAccuracy: downloadRPMAccuracy, uploadRPMAccuracy: uploadRPMAccuracy)
+                viewModel.applyMetrics(phase: NetworkQualityPhaseDone, idleLatencyMs: result.idleLatencyMs, downloadCapacity: result.downloadCapacity, uploadCapacity: result.uploadCapacity, downloadRPM: result.downloadRPM, uploadRPM: result.uploadRPM, downloadCapacityAccuracy: result.downloadCapacityAccuracy, uploadCapacityAccuracy: result.uploadCapacityAccuracy, downloadRPMAccuracy: result.downloadRPMAccuracy, uploadRPMAccuracy: result.uploadRPMAccuracy)
                 viewModel.isRunning = false
                 viewModel.nqSession = nil
                 viewModel.runningTask = nil

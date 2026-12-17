@@ -98,12 +98,11 @@ public class ConnectionDataModel {
         var rows: [Connection] = []
         rows.reserveCapacity(connections.count)
         for value in connections {
-            let id = value.id
-            if let row = connectionsByID[id] {
+            if let row = connectionsByID[value.id] {
                 row.update(value)
                 rows.append(row)
             } else {
-                rows.append(Connection(id: id, value: value))
+                rows.append(Connection(value))
             }
         }
         if !rows.elementsEqual(filteredConnections, by: { $0 === $1 }) {

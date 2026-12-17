@@ -69,7 +69,7 @@ public final class STUNTestViewModel: BaseViewModel, OutboundSelectable {
                         try? session?.close()
                         return
                     }
-                    guard self.ownership.isCurrent(token) else {
+                    guard self.ownership.isCurrent(token), self.isRunning else {
                         // Cancelled while the core was creating the session. See
                         // `SubscriptionOwnership`: without this the test keeps running with nothing
                         // holding a handle to stop it.
@@ -101,6 +101,12 @@ public final class STUNTestViewModel: BaseViewModel, OutboundSelectable {
         }
     }
 
+    deinit {
+        try? stunSession?.close()
+        runningTask?.cancel()
+        standaloneTest?.cancel()
+    }
+
     public func cancel() {
         ownership.invalidate()
         try? stunSession?.close()
@@ -120,39 +126,29 @@ public final class STUNTestViewModel: BaseViewModel, OutboundSelectable {
         }
 
         func onProgress(_ progress: STUNTestProgress) {
-            let phase = progress.phase
-            let externalAddr = progress.externalAddr
-            let latencyMs = progress.latencyMs
-            let natMapping = progress.natMapping
-            let natFiltering = progress.natFiltering
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isRunning else { return }
-                viewModel.phase = phase
-                if !externalAddr.isEmpty {
-                    viewModel.externalAddr = externalAddr
+                viewModel.phase = progress.phase
+                if !progress.externalAddr.isEmpty {
+                    viewModel.externalAddr = progress.externalAddr
                 }
-                if latencyMs > 0 {
-                    viewModel.latencyMs = latencyMs
+                if progress.latencyMs > 0 {
+                    viewModel.latencyMs = progress.latencyMs
                 }
-                viewModel.natMapping = natMapping
-                viewModel.natFiltering = natFiltering
+                viewModel.natMapping = progress.natMapping
+                viewModel.natFiltering = progress.natFiltering
             }
         }
 
         func onResult(_ result: STUNTestResult) {
-            let externalAddr = result.externalAddr
-            let latencyMs = result.latencyMs
-            let natMapping = result.natMapping
-            let natFiltering = result.natFiltering
-            let natTypeSupported = result.natTypeSupported
             DispatchQueue.main.async { [self] in
                 guard let viewModel, viewModel.isRunning else { return }
                 viewModel.phase = STUNPhaseDone
-                viewModel.externalAddr = externalAddr
-                viewModel.latencyMs = latencyMs
-                viewModel.natMapping = natMapping
-                viewModel.natFiltering = natFiltering
-                viewModel.natTypeSupported = natTypeSupported
+                viewModel.externalAddr = result.externalAddr
+                viewModel.latencyMs = result.latencyMs
+                viewModel.natMapping = result.natMapping
+                viewModel.natFiltering = result.natFiltering
+                viewModel.natTypeSupported = result.natTypeSupported
                 viewModel.isRunning = false
                 viewModel.stunSession = nil
                 viewModel.runningTask = nil
