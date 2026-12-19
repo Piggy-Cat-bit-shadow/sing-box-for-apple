@@ -81,35 +81,23 @@ public final class TaildropSendSession: @unchecked Sendable {
                 file.close()
             }
         }
-        for file in files {
-            while true {
-                let chunk: Data?
-                do {
-                    chunk = try file.handle.read(upToCount: Int(TaildropChunkSize))
-                } catch {
-                    // A local file read failure is independent of the RPC terminal: report it once
-                    // and close the session instead of waiting for OnFinish the stream will not send.
-                    handler.onFinish(error.localizedDescription)
-                    close()
-                    return
-                }
-                guard let chunk, !chunk.isEmpty else {
-                    break
-                }
-                do {
-                    try session.writeChunk(chunk)
-                } catch {
-                    // The Go sender now reports only a local write verdict. Keep the session alive;
-                    // its receive loop owns the final server status and delivers it via onFinish.
-                    return
-                }
-            }
-            do {
-                try session.finishFile()
-            } catch {
-                // Same asynchronous terminal contract as a failed writeChunk above.
-                return
-            }
+        switch TaildropSendPump.run(
+            fileCount: files.count,
+            read: { index in
+                try files[index].handle.read(upToCount: Int(TaildropChunkSize))
+            },
+            writeChunk: { try session.writeChunk($0) },
+            finishFile: { try session.finishFile() }
+        ) {
+        case .completed, .sendFailed:
+            // A send failure is only the local write verdict now. Keep the session alive; the Go
+            // receive loop owns the final server status and delivers it via onFinish.
+            break
+        case .localFailure(let error):
+            // A local file read failure is independent of the RPC terminal: report it once and
+            // close the session instead of waiting for OnFinish the stream will not send.
+            handler.onFinish(error.localizedDescription)
+            close()
         }
     }
 

@@ -69,6 +69,7 @@ profile=(
 )
 policy=(
     "Library/Network/ScreenStateObserver.swift"
+    "Library/Network/TaildropSendPump.swift"
 )
 #: The interface-monitor startup policy: the bound on the first path update, and the generation that
 #: decides whether a callback still owns the monitor. Foundation only, so it compiles into its own
