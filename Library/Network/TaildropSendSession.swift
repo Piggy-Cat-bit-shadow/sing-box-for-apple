@@ -81,20 +81,35 @@ public final class TaildropSendSession: @unchecked Sendable {
                 file.close()
             }
         }
-        do {
-            for file in files {
-                while true {
-                    let chunk = try file.handle.read(upToCount: Int(TaildropChunkSize))
-                    guard let chunk, !chunk.isEmpty else {
-                        break
-                    }
-                    try session.writeChunk(chunk)
+        for file in files {
+            while true {
+                let chunk: Data?
+                do {
+                    chunk = try file.handle.read(upToCount: Int(TaildropChunkSize))
+                } catch {
+                    // A local file read failure is independent of the RPC terminal: report it once
+                    // and close the session instead of waiting for OnFinish the stream will not send.
+                    handler.onFinish(error.localizedDescription)
+                    close()
+                    return
                 }
-                try session.finishFile()
+                guard let chunk, !chunk.isEmpty else {
+                    break
+                }
+                do {
+                    try session.writeChunk(chunk)
+                } catch {
+                    // The Go sender now reports only a local write verdict. Keep the session alive;
+                    // its receive loop owns the final server status and delivers it via onFinish.
+                    return
+                }
             }
-        } catch {
-            handler.onFinish(error.localizedDescription)
-            close()
+            do {
+                try session.finishFile()
+            } catch {
+                // Same asynchronous terminal contract as a failed writeChunk above.
+                return
+            }
         }
     }
 
