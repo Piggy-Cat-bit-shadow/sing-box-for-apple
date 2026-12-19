@@ -103,6 +103,7 @@ import Foundation
             activeSessions.removeValue(forKey: sessionID)
             let position = sendingSessions.firstIndex { $0.id == sessionID }
             guard let position else { return }
+            guard !sendingSessions[position].finished else { return }
             sendingSessions[position].finished = true
             if let message, !message.isEmpty {
                 sendingSessions[position].errorMessage = message

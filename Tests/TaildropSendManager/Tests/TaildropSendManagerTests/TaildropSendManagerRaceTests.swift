@@ -40,12 +40,21 @@ final class TaildropSendManagerRaceTests: XCTestCase {
         XCTAssertEqual(manager.sendingSessions.first?.errorMessage, "server rejected file")
         XCTAssertTrue(manager.sendingSessions.first?.finished == true)
         // The already-received server error stays a single presentation even if the callback is delivered again.
-        stub.reportFinish("server rejected file")
+        stub.reportFinish("later different server error")
         try await Task.sleep(for: .milliseconds(20))
         XCTAssertEqual(manager.sendingSessions.count, 1)
-        XCTAssertEqual(manager.sendingSessions.first?.errorMessage, "server rejected file")
+        XCTAssertEqual(manager.sendingSessions.first?.errorMessage, "server rejected file", "the first server error must remain authoritative")
         // A late publication must not resurrect a finished row in activeSessions.
         manager.cancel(sessionID: row.id)
         XCTAssertEqual(stub.closeCount, 0, "a finished row must never own an active session")
+    }
+
+    func testShippingManagerContainsTheExercisedPublicationGuard() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let shipping = try String(contentsOf: root.appendingPathComponent("ApplicationLibrary/Views/Tools/TaildropSendManager.swift"), encoding: .utf8)
+        XCTAssertTrue(shipping.contains("guard let row = sendingSessions.first(where: { $0.id == sessionID }) else {"))
+        XCTAssertTrue(shipping.contains("if !row.finished {\n                    activeSessions[sessionID] = session"))
+        XCTAssertFalse(shipping.contains("activeSessions[sessionID] = try await Task.detached"))
     }
 }
