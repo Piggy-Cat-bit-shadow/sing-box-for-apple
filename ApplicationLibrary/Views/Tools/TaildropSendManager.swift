@@ -80,7 +80,7 @@ import UniformTypeIdentifiers
                 }
             }
             do {
-                activeSessions[sessionID] = try await Task.detached {
+                let session = try await Task.detached {
                     try TaildropSendSession.start(
                         endpointTag: endpointTag,
                         peerStableID: peerStableID,
@@ -90,6 +90,16 @@ import UniformTypeIdentifiers
                         onFinish: onFinish
                     )
                 }.value
+                // start() suspends until the constructor returns. The row may have been cancelled,
+                // or the receive loop may already have delivered its terminal error, meanwhile.
+                // Only a still-live row may publish the late session back into activeSessions.
+                guard let row = sendingSessions.first(where: { $0.id == sessionID }) else {
+                    session.close()
+                    return
+                }
+                if !row.finished {
+                    activeSessions[sessionID] = session
+                }
             } catch {
                 sendingSessions.removeAll { $0.id == sessionID }
                 for file in opened {
