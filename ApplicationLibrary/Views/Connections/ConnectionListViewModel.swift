@@ -6,8 +6,19 @@ import SwiftUI
 @MainActor
 @Perceptible
 public class ConnectionDataModel {
-    public private(set) var filteredConnections: [Connection] = []
-    public private(set) var isLoading = true
+    /// Rows, loading state and observation ownership live in the Foundation-only
+    /// `ConnectionListState`, so the disconnect/recovery/generation rules are directly testable on
+    /// the host. It is intentionally tracked (not `@PerceptionIgnored`): both computed properties
+    /// below read it, which lets the views observe the state that actually changes.
+    private var listState = ConnectionListState<Connection>()
+
+    public var filteredConnections: [Connection] {
+        listState.rows
+    }
+
+    public var isLoading: Bool {
+        listState.isLoading
+    }
 
     private let commandClient: Library.CommandClient
     @PerceptionIgnored private var connectionsByID: [String: Connection] = [:]
@@ -17,26 +28,25 @@ public class ConnectionDataModel {
     }
 
     func observe() async {
+        let token = listState.beginObservation()
+        defer { listState.endObservation(token) }
+
         for await connections in Perceptions({ [commandClient] in commandClient.connections }) {
-            if let connections {
-                updateFilteredConnections(connections)
-                finishLoading()
-            }
+            guard !Task.isCancelled, listState.accepts(token) else { break }
+            guard let connections else { continue }
+            updateFilteredConnections(connections, token: token)
         }
     }
 
     func finishLoading() {
-        if isLoading {
-            isLoading = false
-        }
+        listState.finishLoading()
     }
 
     /// The command client is gone (tunnel stopped or connection lost). Clear the snapshot and
     /// leave the loading state so the page does not show a permanent spinner or stale live rows.
     func markServiceDisconnected() {
         connectionsByID.removeAll()
-        filteredConnections = []
-        isLoading = false
+        listState.markServiceDisconnected()
     }
 
     // Ported from `hako-ui`'s `ConnectionListViewModel`, where the integration left it behind.
@@ -71,7 +81,7 @@ public class ConnectionDataModel {
             )
         }
 
-        filteredConnections = [
+        let rows: [Connection] = [
             make("d1",
                  domain: "very-long-subdomain-name.analytics.example-corporation-internal.example.com",
                  ipVersion: 4, network: "tcp", protocolName: "shadowsocks-2022-blake3-aes-256-gcm",
@@ -91,10 +101,11 @@ public class ConnectionDataModel {
                  rule: "GEOIP,CN", outbound: "proxy-a", chain: ["proxy-a", "proxy-b"],
                  up: 1_024, down: 1_048_576, upTotal: 98_304, downTotal: 734_003_200, closed: true),
         ]
-        finishLoading()
+        listState.replaceRows(rows)
+        listState.finishLoading()
     }
 
-    private func updateFilteredConnections(_ connections: [Libbox.Connection]) {
+    private func updateFilteredConnections(_ connections: [Libbox.Connection], token: UInt64) {
         var rows: [Connection] = []
         rows.reserveCapacity(connections.count)
         for value in connections {
@@ -105,9 +116,10 @@ public class ConnectionDataModel {
                 rows.append(Connection(value))
             }
         }
-        if !rows.elementsEqual(filteredConnections, by: { $0 === $1 }) {
+        let sameRows = rows.elementsEqual(listState.rows, by: { $0 === $1 })
+        guard listState.receive(rows, token: token, isSameRows: { $0.elementsEqual($1, by: { $0 === $1 }) }) else { return }
+        if !sameRows {
             connectionsByID = Dictionary(uniqueKeysWithValues: rows.lazy.map { ($0.id, $0) })
-            filteredConnections = rows
         }
     }
 }

@@ -73,6 +73,11 @@ public class CommandClient {
     @PerceptionIgnored private var commandClient: Libbox.CommandClient?
     @PerceptionIgnored private var connectTask: Task<Void, Never>?
     @PerceptionIgnored private var activeConnectionToken: UInt64 = 0
+    /// The generation that owns the published `connections` snapshot. It advances whenever the
+    /// service or the attempt changes, including a live subscription that ended without a new
+    /// attempt being allowed. Late `updateConnections` queries and old client callbacks compare
+    /// this value so they cannot publish across a disconnect.
+    @PerceptionIgnored private var connectionListGeneration: UInt64 = 0
     @PerceptionIgnored private var isConnecting = false
     @PerceptionIgnored private var suspended = false
     /// The subscription's lifecycle: whether one is wanted, whether it is parked for the
@@ -191,17 +196,22 @@ public class CommandClient {
     }
 
     private func startConnection() {
+        if let connectTask {
+            connectTask.cancel()
+            self.connectTask = nil
+        }
         if let commandClient {
             try? commandClient.disconnect()
             self.commandClient = nil
         }
         recovery.connectionRequested()
         isConnecting = true
-        connectionsStore = nil
+        resetConnectionsForNewAttempt()
         activeConnectionToken &+= 1
         let token = activeConnectionToken
+        let listToken = connectionListGeneration
         connectTask = Task { [weak self] in
-            await self?.performConnection(token: token)
+            await self?.performConnection(token: token, listToken: listToken)
         }
     }
 
@@ -231,15 +241,17 @@ public class CommandClient {
     /// `CommandSubscriptionRecovery.recoverIfNeeded(wasLive:)`, which is where the bound to one
     /// attempt per loss lives.
     ///
-    /// It goes through `connect()`, which is already the idempotent entry point - it refuses while
-    /// connected, connecting or suspended, and `startConnection()` bumps the generation token so
-    /// the previous stream can no longer publish. So this adds no second owner of the subscription
-    /// and cannot produce a duplicate one.
+    /// `recoverIfNeeded` is the single admission check for this loss; once it says yes the new
+    /// attempt is started directly. Going through `connect()` here lost the retry when the
+    /// connection reported Connected and Disconnected before `finishConnectionAttempt` had cleared
+    /// `isConnecting`: the "already connecting" refusal then consumed the one allowed recovery and
+    /// nothing retried. `startConnection()` bumps the generation token so the previous stream and
+    /// its late completion can no longer publish, and cancels the superseded connect task.
     private func recoverFromUnexpectedLoss(wasLive: Bool) {
         guard recovery.recoverIfNeeded(wasLive: wasLive) else {
             return
         }
-        connect()
+        startConnection()
     }
 
     private func closeConnection() {
@@ -249,9 +261,32 @@ public class CommandClient {
         }
         isConnecting = false
         activeConnectionToken &+= 1
+        discardConnectionsForDisconnectedService()
         if let commandClient {
             try? commandClient.disconnect()
             self.commandClient = nil
+        }
+    }
+
+    /// A failed attempt or a lost subscription publishes an authoritative empty list. This both
+    /// clears rows from the dead service and ends the initial loading state of a page whose
+    /// attempt never produced a baseline.
+    private func discardConnectionsForDisconnectedService() {
+        connectionListGeneration &+= 1
+        connectionsStore = nil
+        if connections?.isEmpty != true {
+            connections = []
+        }
+    }
+
+    /// A new attempt fences the previous service's list work and clears rows that belonged to it.
+    /// `nil` is kept for a first-ever attempt: the official page's Loading... state lasts until a
+    /// snapshot or a failed attempt, while the Hako page keeps its separate isConnected handling.
+    private func resetConnectionsForNewAttempt() {
+        connectionListGeneration &+= 1
+        connectionsStore = nil
+        if let existing = connections, !existing.isEmpty {
+            connections = []
         }
     }
 
@@ -303,6 +338,7 @@ public class CommandClient {
 
     private func updateConnections(_ store: Connections, events: ConnectionEvents?) {
         let token = activeConnectionToken
+        let listToken = connectionListGeneration
         let state = connectionStateFilter
         let sort = connectionSort
         let search = connectionSearch
@@ -313,6 +349,7 @@ public class CommandClient {
             let snapshot = store.query(Int32(state.rawValue), Int32(sort.rawValue), search, 0).items
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.activeConnectionToken == token,
+                      self.connectionListGeneration == listToken,
                       self.connectionStateFilter == state, self.connectionSort == sort,
                       self.connectionSearch == search else { return }
                 self.connections = snapshot
@@ -329,7 +366,7 @@ public class CommandClient {
         }
     }
 
-    private nonisolated func performConnection(token: UInt64) async {
+    private nonisolated func performConnection(token: UInt64, listToken: UInt64) async {
         if connectionTypes.contains(.connections) {
             await initializeConnectionFilterState()
         }
@@ -354,14 +391,14 @@ public class CommandClient {
         let client: Libbox.CommandClient
         if !localOnly, let server = CommandTarget.remoteServer {
             do {
-                client = try newRemoteCommandClient(clientHandler(self, connectionToken: token), clientOptions, CommandTarget.libboxOptions(server))!
+                client = try newRemoteCommandClient(clientHandler(self, connectionToken: token, listToken: listToken), clientOptions, CommandTarget.libboxOptions(server))!
             } catch {
                 await reportConnectError(token: token, error: error)
                 await finishConnectionAttempt(token: token, client: nil)
                 return
             }
         } else {
-            client = newCommandClient(clientHandler(self, connectionToken: token), clientOptions)!
+            client = newCommandClient(clientHandler(self, connectionToken: token, listToken: listToken), clientOptions)!
         }
         do {
             try client.connect()
@@ -381,6 +418,7 @@ public class CommandClient {
             }
             isReconnecting = false
             startedAt = nil
+            discardConnectionsForDisconnectedService()
             events.send(.error(error.localizedDescription))
         }
     }
@@ -404,15 +442,19 @@ public class CommandClient {
     private final class clientHandler: CommandClientHandler, @unchecked Sendable {
         private weak var commandClient: CommandClient?
         private let connectionToken: UInt64
+        private let listToken: UInt64
         private var lastGroups: [OutboundGroup]?
 
-        init(_ commandClient: CommandClient, connectionToken: UInt64) {
+        init(_ commandClient: CommandClient, connectionToken: UInt64, listToken: UInt64) {
             self.commandClient = commandClient
             self.connectionToken = connectionToken
+            self.listToken = listToken
         }
 
         private func activeClient() -> CommandClient? {
-            guard let commandClient, commandClient.activeConnectionToken == connectionToken else {
+            guard let commandClient,
+                  commandClient.activeConnectionToken == connectionToken,
+                  commandClient.connectionListGeneration == listToken else {
                 return nil
             }
             return commandClient
@@ -451,6 +493,7 @@ public class CommandClient {
                 commandClient.isConnected = false
                 commandClient.isReconnecting = false
                 commandClient.startedAt = nil
+                commandClient.discardConnectionsForDisconnectedService()
                 if !message.isEmpty {
                     commandClient.events.send(.error(message))
                 }
