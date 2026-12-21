@@ -37,8 +37,7 @@ public struct HakoToolsView: View {
     @Environment(\.selection) private var selection
     @EnvironmentModel private var tailscaleViewModel: TailscaleStatusViewModel
     @StateModel private var usbipViewModel = USBIPStatusViewModel()
-    @StateModel private var openConnectViewModel = OpenConnectStatusViewModel()
-    @StateModel private var openVPNViewModel = OpenVPNStatusViewModel()
+    @StateModel private var vpnViewModel = VPNStatusViewModel()
 
 
         @State private var showCrashReportList = false
@@ -63,6 +62,7 @@ public struct HakoToolsView: View {
 
     public var body: some View {
         WithPerceptionTracking {
+        @Bindable var vpnViewModel = vpnViewModel
         Group {
 
                 HakoRootScaffold {
@@ -72,11 +72,11 @@ public struct HakoToolsView: View {
 
         }
         .modifier(ConnectionLifecycleObserver(profile: environments.extensionProfile, remoteServerID: environments.remoteServer?.id, onActive: { usbipViewModel.subscribe() }, onInactive: { usbipViewModel.cancel() }))
-        .modifier(ConnectionLifecycleObserver(profile: environments.extensionProfile, remoteServerID: environments.remoteServer?.id, onActive: { openConnectViewModel.subscribe() }, onInactive: { openConnectViewModel.cancel() }))
-        .modifier(ConnectionLifecycleObserver(profile: environments.extensionProfile, remoteServerID: environments.remoteServer?.id, onActive: { openVPNViewModel.subscribe() }, onInactive: { openVPNViewModel.cancel() }))
+        .modifier(ConnectionLifecycleObserver(profile: environments.extensionProfile, remoteServerID: environments.remoteServer?.id, onActive: { vpnViewModel.subscribe() }, onInactive: { vpnViewModel.cancel() }))
 
 
             .alert($tailscaleViewModel.alert)
+            .alert($vpnViewModel.alert)
         // The top-right menu lived here. It held the home-layout sheet and the remote control
         // picker, and the review's item is that neither belongs in a root page's chrome: both are
         // settings, and both are on the client settings page now.
@@ -178,8 +178,8 @@ public struct HakoToolsView: View {
     /// card.
     @ViewBuilder
     private var endpointSection: some View {
-        if !tailscaleViewModel.endpoints.isEmpty || !openConnectViewModel.endpoints.isEmpty
-            || !openVPNViewModel.endpoints.isEmpty || !usbipViewModel.servers.isEmpty
+        if !tailscaleViewModel.endpoints.isEmpty || !vpnViewModel.endpoints.isEmpty
+            || !usbipViewModel.servers.isEmpty
         {
             HakoPageSection(String(localized: "Endpoints")) {
                 ForEach(Array(tailscaleViewModel.endpoints.enumerated()), id: \.element.id) { index, endpoint in
@@ -241,30 +241,13 @@ public struct HakoToolsView: View {
 
                 }
 
-                ForEach(openConnectViewModel.endpoints) { endpoint in
+                ForEach(vpnViewModel.endpoints, id: \.endpointTag) { endpoint in
                     HakoRowDivider()
                     FormNavigationLink {
-                        OpenConnectEndpointView(viewModel: openConnectViewModel, endpointTag: endpoint.endpointTag)
+                        VPNEndpointView(viewModel: vpnViewModel, endpointTag: endpoint.endpointTag)
                     } label: {
                         HakoNavigationRow(
-                            title: openConnectViewModel.endpoints.count == 1
-                                ? String(localized: "OpenConnect")
-                                : String(localized: "OpenConnect: \(endpoint.endpointTag)"),
-                            systemImage: "network.badge.shield.half.filled",
-                            tint: HakoAccentRole.neutral.color
-                        )
-                    }
-                }
-
-                ForEach(openVPNViewModel.endpoints) { endpoint in
-                    HakoRowDivider()
-                    FormNavigationLink {
-                        OpenVPNEndpointView(viewModel: openVPNViewModel, endpointTag: endpoint.endpointTag)
-                    } label: {
-                        HakoNavigationRow(
-                            title: openVPNViewModel.endpoints.count == 1
-                                ? String(localized: "OpenVPN")
-                                : String(localized: "OpenVPN: \(endpoint.endpointTag)"),
+                            title: vpnViewModel.title(for: endpoint),
                             systemImage: "network.badge.shield.half.filled",
                             tint: HakoAccentRole.neutral.color
                         )
