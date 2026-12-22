@@ -81,6 +81,14 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     private let packetFlowBridgeLock = NSLock()
     private var packetFlowBridge: PacketFlowBridge?
 
+    /// Latest optional fallback memory gate supplied by the owner, retained across bridge reloads
+    /// in the same tunnel session. `retiredGeneration` makes a delayed offer from an older owner
+    /// generation a stale rejection even after the latest policy was cleared for a new session.
+    /// The bridge itself owns the live gate and changes it only on its serial queue.
+    private let packetFlowMemoryLock = NSLock()
+    private var packetFlowMemoryPolicy: PacketFlowMemoryPolicy?
+    private var packetFlowMemoryRetiredGeneration: UInt64 = 0
+
     /// Identifies this tunnel SESSION, not this process.
     ///
     /// A reload keeps it - the TUN, the Box and the process are the same. A new session gets a new
@@ -341,6 +349,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         let failureSession = tunnelFailureGate.beginSession()
         debugForcePacketFlowFallback = false
         stopPacketFlowBridge()
+        retirePacketFlowMemoryForNewSession()
 
         let basePath: String
         let workingPath: String
@@ -727,7 +736,15 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         let previous = packetFlowBridge
         packetFlowBridge = bridge
         packetFlowBridgeLock.unlock()
-        previous?.stop()
+        if let previous, previous !== bridge {
+            previous.stop()
+        }
+        if let policy = currentPacketFlowMemoryPolicy() {
+            // The policy is stored independently of bridge lifetime; applying it after adoption
+            // covers an update that raced the start/initial-policy snapshot. Version ordering in
+            // the bridge makes a re-application of the same version an idempotent `.unchanged`.
+            _ = bridge.applyMemoryPolicy(policy)
+        }
     }
 
     /// Stops and releases the fallback transport. Idempotent and safe when none was started.
@@ -737,6 +754,154 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         packetFlowBridge = nil
         packetFlowBridgeLock.unlock()
         bridge?.stop()
+    }
+
+    // MARK: - Optional PacketFlow memory control (M09 S3)
+
+    private func currentPacketFlowBridge() -> PacketFlowBridge? {
+        packetFlowBridgeLock.lock()
+        defer { packetFlowBridgeLock.unlock() }
+        return packetFlowBridge
+    }
+
+    func currentPacketFlowMemoryPolicy() -> PacketFlowMemoryPolicy? {
+        packetFlowMemoryLock.lock()
+        defer { packetFlowMemoryLock.unlock() }
+        return packetFlowMemoryPolicy
+    }
+
+    /// Drops the gate state for a NEW tunnel session while remembering the highest owner
+    /// generation ever accepted. Delayed offers from that session are stale generation rejects
+    /// even before the new session's owner has published its first policy. A reload inside the
+    /// same session intentionally does not call this, so its latest gate follows the new bridge.
+    private func retirePacketFlowMemoryForNewSession() {
+        packetFlowMemoryLock.lock()
+        if let policy = packetFlowMemoryPolicy {
+            packetFlowMemoryRetiredGeneration = max(packetFlowMemoryRetiredGeneration, policy.generation)
+        }
+        packetFlowMemoryPolicy = nil
+        packetFlowMemoryLock.unlock()
+    }
+
+    /// Optional receiver entry for a Go/libbox owner. The provider accepts only a valid,
+    /// strictly newer offer within the current owner generation (or a newer generation), stores
+    /// it as latest, then asks the current fallback bridge to change its serial-queue state.
+    /// If no fallback exists the policy is still stored for the next bridge and reports applied
+    /// = false; this never manufactures a bridge or affects the direct utun path.
+    @discardableResult
+    func updatePacketFlowMemoryPolicy(_ policy: PacketFlowMemoryPolicy) -> PacketFlowMemoryApplyResult {
+        func rejected(_ reason: PacketFlowMemoryApplyReason, current: PacketFlowMemoryPolicy?) -> PacketFlowMemoryApplyResult {
+            PacketFlowMemoryApplyResult(
+                accepted: false,
+                applied: false,
+                reason: reason,
+                policyGeneration: policy.generation,
+                policyVersion: policy.version,
+                bridgeGeneration: 0,
+                appliedPolicyGeneration: current?.generation ?? 0,
+                appliedPolicyVersion: current?.version ?? 0
+            )
+        }
+        guard policy.isValid else {
+            return rejected(.invalidPolicy, current: currentPacketFlowMemoryPolicy())
+        }
+        packetFlowMemoryLock.lock()
+        if policy.generation <= packetFlowMemoryRetiredGeneration {
+            let current = packetFlowMemoryPolicy
+            packetFlowMemoryLock.unlock()
+            return rejected(.staleGeneration, current: current)
+        }
+        if let current = packetFlowMemoryPolicy {
+            if policy.generation < current.generation {
+                packetFlowMemoryLock.unlock()
+                return rejected(.staleGeneration, current: current)
+            }
+            if policy.generation == current.generation, policy.version <= current.version {
+                packetFlowMemoryLock.unlock()
+                return rejected(.staleVersion, current: current)
+            }
+        }
+        packetFlowMemoryPolicy = policy
+        packetFlowMemoryLock.unlock()
+
+        guard let bridge = currentPacketFlowBridge() else {
+            return PacketFlowMemoryApplyResult(
+                accepted: true,
+                applied: false,
+                reason: .storedForNextBridge,
+                policyGeneration: policy.generation,
+                policyVersion: policy.version,
+                bridgeGeneration: 0,
+                appliedPolicyGeneration: 0,
+                appliedPolicyVersion: 0
+            )
+        }
+        let result = bridge.applyMemoryPolicy(policy)
+        if result.reason == .bridgeStopped {
+            // The store accepted it for the next bridge; this stopped object did not.
+            return PacketFlowMemoryApplyResult(
+                accepted: true,
+                applied: false,
+                reason: .storedForNextBridge,
+                policyGeneration: policy.generation,
+                policyVersion: policy.version,
+                bridgeGeneration: result.bridgeGeneration,
+                appliedPolicyGeneration: result.appliedPolicyGeneration,
+                appliedPolicyVersion: result.appliedPolicyVersion
+            )
+        }
+        return result
+    }
+
+    func packetFlowMemorySnapshot() -> PacketFlowMemorySnapshot? {
+        currentPacketFlowBridge()?.memoryControlSnapshot()
+    }
+
+    /// Revokes only the named owner generation. A retire from an older owner cannot clear its
+    /// successor's policy. The live bridge is unfrozen/cleared as part of the same serial-queue
+    /// state change; the generation remains retired, so a delayed offer for it is rejected.
+    @discardableResult
+    func retirePacketFlowMemoryGeneration(_ generation: UInt64) -> PacketFlowMemoryApplyResult {
+        packetFlowMemoryLock.lock()
+        let current = packetFlowMemoryPolicy
+        let stale: Bool
+        if generation == 0 {
+            stale = true
+        } else if let current {
+            stale = generation != current.generation
+        } else {
+            stale = generation <= packetFlowMemoryRetiredGeneration
+        }
+        if stale {
+            packetFlowMemoryLock.unlock()
+            return PacketFlowMemoryApplyResult(
+                accepted: false,
+                applied: false,
+                reason: .staleGeneration,
+                policyGeneration: generation,
+                policyVersion: current?.version ?? 0,
+                bridgeGeneration: 0,
+                appliedPolicyGeneration: current?.generation ?? 0,
+                appliedPolicyVersion: current?.version ?? 0
+            )
+        }
+        packetFlowMemoryRetiredGeneration = max(packetFlowMemoryRetiredGeneration, generation)
+        packetFlowMemoryPolicy = nil
+        packetFlowMemoryLock.unlock()
+        let bridge = currentPacketFlowBridge()
+        if let result = bridge?.retireMemoryPolicy(generation) {
+            return result
+        }
+        return PacketFlowMemoryApplyResult(
+            accepted: true,
+            applied: false,
+            reason: .retired,
+            policyGeneration: generation,
+            policyVersion: current?.version ?? 0,
+            bridgeGeneration: 0,
+            appliedPolicyGeneration: 0,
+            appliedPolicyVersion: 0
+        )
     }
 
     /// Runs `body` with the lifecycle lock held, and nothing else. Keeping this a function rather

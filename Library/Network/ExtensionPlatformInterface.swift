@@ -427,6 +427,14 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
         // The bridge owns a generation of its own: the Go layer filters stale TUN generations, but
         // a platform bridge replaced by a later open is invisible to it (HK-P1-03-R2).
         let generation = tunnel.beginPacketFlowFailureGeneration()
+        // R2: revoke the old failure generation BEFORE stopping its pump and creating the new
+        // one. A reload can open the replacement while the old core peer is still a moment from
+        // closing; the old pump must not race a second readPackets request on the same flow, and
+        // any failure it reports for that teardown must name the retired generation. Storing the
+        // latest optional memory policy before this point is intentional: the new bridge receives
+        // it at start, then adopt re-applies the then-current version to close the race.
+        tunnel.stopPacketFlowBridge()
+        let initialMemoryPolicy = tunnel.currentPacketFlowMemoryPolicy()
         let bridge = PacketFlowBridge(
             packetFlow: tunnel.packetFlow,
             mtu: mtu,
@@ -445,7 +453,7 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
             }
         )
         do {
-            let coreFileDescriptor = try bridge.start()
+            let coreFileDescriptor = try bridge.start(memoryPolicy: initialMemoryPolicy)
             tunnel.adoptPacketFlowBridge(bridge)
             tunnel.writeMessage(
                 "(packet-tunnel) no direct tunnel descriptor was available; the PacketFlow fallback is carrying traffic (mtu \(mtu))",

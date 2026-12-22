@@ -174,6 +174,270 @@ public struct PacketFlowBudget {
     }
 }
 
+/// Optional, additive memory gate for the Swift PacketFlow fallback.
+///
+/// It is deliberately a gate rather than an online trim: this slice never discards an already
+/// queued packet. A frozen bridge stops issuing new `readPackets` calls and lets the existing
+/// backlog drain. A completion already in flight at the freeze instant may still arrive; the
+/// bridge admits that one batch under this policy and records it in `frozenReadCallbacks`.
+/// Lowering a cap only tightens the existing newest-first admission check; it never enlarges
+/// the configured `PacketFlowBudget` and never removes already retained frames.
+///
+/// `generation` is the owner/generation token supplied by the control plane. It is monotonic
+/// across owner replacements. Within one generation `version` is strictly increasing.
+public struct PacketFlowMemoryPolicy: Equatable {
+    public let generation: UInt64
+    public let version: UInt64
+    public let freezeReads: Bool
+    /// nil leaves the bridge's configured packet cap unchanged; a value can only lower it.
+    public let maxPendingPackets: Int?
+    /// nil leaves the bridge's configured byte cap unchanged; a value can only lower it.
+    public let maxPendingBytes: Int?
+
+    public init(generation: UInt64,
+                version: UInt64,
+                freezeReads: Bool = false,
+                maxPendingPackets: Int? = nil,
+                maxPendingBytes: Int? = nil)
+    {
+        self.generation = generation
+        self.version = version
+        self.freezeReads = freezeReads
+        self.maxPendingPackets = maxPendingPackets
+        self.maxPendingBytes = maxPendingBytes
+    }
+
+    public var isValid: Bool {
+        guard generation > 0, version > 0 else {
+            return false
+        }
+        if let maxPendingPackets, maxPendingPackets <= 0 {
+            return false
+        }
+        if let maxPendingBytes, maxPendingBytes < PacketFlowBudget.minimumMaxPendingBytes {
+            return false
+        }
+        return true
+    }
+
+    /// The tighter effective budget. The bridge's configured cap is always an upper bound.
+    public func effectiveBudget(from baseBudget: PacketFlowBudget) -> PacketFlowBudget {
+        PacketFlowBudget(
+            maxPendingPackets: min(baseBudget.maxPendingPackets,
+                                   maxPendingPackets ?? baseBudget.maxPendingPackets),
+            maxPendingBytes: min(baseBudget.maxPendingBytes,
+                                 maxPendingBytes ?? baseBudget.maxPendingBytes)
+        )
+    }
+}
+
+public enum PacketFlowMemoryApplyReason: String, Equatable {
+    case applied
+    case unchanged
+    case retired
+    case storedForNextBridge
+    case bridgeStopped
+    case staleGeneration
+    case staleVersion
+    case invalidPolicy
+}
+
+/// Result of offering one policy to the receiver/bridge. `accepted` means the generation/version
+/// passed the receiver's ordering check; `applied` means a live bridge's serial queue now holds
+/// that policy. A valid policy stored while no fallback bridge exists is accepted but not applied.
+public struct PacketFlowMemoryApplyResult: Equatable {
+    public let accepted: Bool
+    public let applied: Bool
+    public let reason: PacketFlowMemoryApplyReason
+    public let policyGeneration: UInt64
+    public let policyVersion: UInt64
+    public let bridgeGeneration: UInt64
+    public let appliedPolicyGeneration: UInt64
+    public let appliedPolicyVersion: UInt64
+
+    public init(accepted: Bool,
+                applied: Bool,
+                reason: PacketFlowMemoryApplyReason,
+                policyGeneration: UInt64,
+                policyVersion: UInt64,
+                bridgeGeneration: UInt64,
+                appliedPolicyGeneration: UInt64,
+                appliedPolicyVersion: UInt64)
+    {
+        self.accepted = accepted
+        self.applied = applied
+        self.reason = reason
+        self.policyGeneration = policyGeneration
+        self.policyVersion = policyVersion
+        self.bridgeGeneration = bridgeGeneration
+        self.appliedPolicyGeneration = appliedPolicyGeneration
+        self.appliedPolicyVersion = appliedPolicyVersion
+    }
+}
+
+/// Queue-owned memory gate state. The bridge mutates this only from its serial queue.
+///
+/// Generation replacement is ordered: a newer owner generation starts a new version epoch.
+/// Within one generation versions are strict; an equal/older offer cannot rewrite the active
+/// policy and an older generation is stale no matter how large its version looks.
+public struct PacketFlowMemoryState: Equatable {
+    public private(set) var appliedGeneration: UInt64 = 0
+    public private(set) var appliedVersion: UInt64 = 0
+    public private(set) var freezeReads = false
+    private var pendingPacketsCap: Int?
+    private var pendingBytesCap: Int?
+
+    public init() {}
+
+    public mutating func reset() {
+        appliedGeneration = 0
+        appliedVersion = 0
+        freezeReads = false
+        pendingPacketsCap = nil
+        pendingBytesCap = nil
+    }
+
+    public func effectiveBudget(baseBudget: PacketFlowBudget) -> PacketFlowBudget {
+        PacketFlowBudget(
+            maxPendingPackets: min(baseBudget.maxPendingPackets,
+                                   pendingPacketsCap ?? baseBudget.maxPendingPackets),
+            maxPendingBytes: min(baseBudget.maxPendingBytes,
+                                 pendingBytesCap ?? baseBudget.maxPendingBytes)
+        )
+    }
+
+    public mutating func apply(_ policy: PacketFlowMemoryPolicy,
+                               baseBudget: PacketFlowBudget,
+                               bridgeGeneration: UInt64) -> PacketFlowMemoryApplyResult
+    {
+        func result(accepted: Bool, applied: Bool, _ reason: PacketFlowMemoryApplyReason) -> PacketFlowMemoryApplyResult {
+            PacketFlowMemoryApplyResult(
+                accepted: accepted,
+                applied: applied,
+                reason: reason,
+                policyGeneration: policy.generation,
+                policyVersion: policy.version,
+                bridgeGeneration: bridgeGeneration,
+                appliedPolicyGeneration: appliedGeneration,
+                appliedPolicyVersion: appliedVersion
+            )
+        }
+        guard policy.isValid else {
+            return result(accepted: false, applied: false, .invalidPolicy)
+        }
+        if policy.generation < appliedGeneration {
+            return result(accepted: false, applied: false, .staleGeneration)
+        }
+        if policy.generation == appliedGeneration, policy.version < appliedVersion {
+            return result(accepted: false, applied: false, .staleVersion)
+        }
+        if policy.generation == appliedGeneration, policy.version == appliedVersion {
+            return result(accepted: true, applied: true, .unchanged)
+        }
+        appliedGeneration = policy.generation
+        appliedVersion = policy.version
+        freezeReads = policy.freezeReads
+        pendingPacketsCap = policy.maxPendingPackets
+        pendingBytesCap = policy.maxPendingBytes
+        return result(accepted: true, applied: true, .applied)
+    }
+
+    /// Clears the gate only when it still belongs to the named owner generation. A delayed
+    /// retirement from an old owner therefore cannot clear a successor's already-applied policy.
+    /// Returns nil when the named generation is not the one currently applied.
+    public mutating func retire(generation: UInt64,
+                                bridgeGeneration: UInt64) -> PacketFlowMemoryApplyResult?
+    {
+        guard generation != 0, appliedGeneration == generation else {
+            return nil
+        }
+        let version = appliedVersion
+        reset()
+        return PacketFlowMemoryApplyResult(
+            accepted: true,
+            applied: true,
+            reason: .retired,
+            policyGeneration: generation,
+            policyVersion: version,
+            bridgeGeneration: bridgeGeneration,
+            appliedPolicyGeneration: appliedGeneration,
+            appliedPolicyVersion: appliedVersion
+        )
+    }
+}
+
+/// Public, read-only memory view returned by the optional bridge receiver. All byte counts are
+/// logical retained bytes (the sum of Data counts still reachable from `pendingToCore`), not RSS.
+public struct PacketFlowMemorySnapshot: Equatable {
+    public let generation: UInt64
+    public let appliedPolicyGeneration: UInt64
+    public let appliedPolicyVersion: UInt64
+    public let freezeReads: Bool
+    public let maxPendingPackets: Int
+    public let maxPendingBytes: Int
+    public let pendingPackets: Int
+    public let pendingBytes: Int
+    public let retainedPendingFrames: Int
+    public let retainedPendingBytes: Int
+    public let pendingArrayCapacityFrames: Int
+    public let pendingArrayCapacityBytes: Int
+    public let receiveBufferBytes: Int
+    public let inFlightReadCallbacks: Int
+    public let frozenReadCallbacks: UInt64
+    public let droppedToCore: UInt64
+    public let droppedToSystem: UInt64
+    public let lastApplyResult: PacketFlowMemoryApplyResult?
+
+    public init(generation: UInt64,
+                appliedPolicyGeneration: UInt64,
+                appliedPolicyVersion: UInt64,
+                freezeReads: Bool,
+                maxPendingPackets: Int,
+                maxPendingBytes: Int,
+                pendingPackets: Int,
+                pendingBytes: Int,
+                retainedPendingFrames: Int,
+                retainedPendingBytes: Int,
+                pendingArrayCapacityFrames: Int,
+                pendingArrayCapacityBytes: Int,
+                receiveBufferBytes: Int,
+                inFlightReadCallbacks: Int,
+                frozenReadCallbacks: UInt64,
+                droppedToCore: UInt64,
+                droppedToSystem: UInt64,
+                lastApplyResult: PacketFlowMemoryApplyResult?)
+    {
+        self.generation = generation
+        self.appliedPolicyGeneration = appliedPolicyGeneration
+        self.appliedPolicyVersion = appliedPolicyVersion
+        self.freezeReads = freezeReads
+        self.maxPendingPackets = maxPendingPackets
+        self.maxPendingBytes = maxPendingBytes
+        self.pendingPackets = pendingPackets
+        self.pendingBytes = pendingBytes
+        self.retainedPendingFrames = retainedPendingFrames
+        self.retainedPendingBytes = retainedPendingBytes
+        self.pendingArrayCapacityFrames = pendingArrayCapacityFrames
+        self.pendingArrayCapacityBytes = pendingArrayCapacityBytes
+        self.receiveBufferBytes = receiveBufferBytes
+        self.inFlightReadCallbacks = inFlightReadCallbacks
+        self.frozenReadCallbacks = frozenReadCallbacks
+        self.droppedToCore = droppedToCore
+        self.droppedToSystem = droppedToSystem
+        self.lastApplyResult = lastApplyResult
+    }
+}
+
+/// The optional receiver surface a Go/libbox bridge may explicitly attach to. It is separate
+/// from the required `PlatformInterface`; not implementing it leaves the fallback exactly as
+/// before. Policy application is synchronous from the caller's point of view but runs on the
+/// bridge's serial queue.
+public protocol PacketFlowMemoryControlReceiver: AnyObject {
+    func applyPacketFlowMemoryPolicy(_ policy: PacketFlowMemoryPolicy) -> PacketFlowMemoryApplyResult
+    func packetFlowMemorySnapshot() -> PacketFlowMemorySnapshot?
+    func retirePacketFlowMemoryGeneration(_ generation: UInt64) -> PacketFlowMemoryApplyResult
+}
+
 /// The bounded backoff for a resource-pressure syscall (`EWOULDBLOCK`, `ENOBUFS`, `ENOMEM`).
 ///
 /// 1, 2, 4, 8, 16, 32, 64 ms and then a flat 64 ms. Bounded so a permanently blocked descriptor

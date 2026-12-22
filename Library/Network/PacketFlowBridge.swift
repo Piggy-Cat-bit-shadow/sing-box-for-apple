@@ -44,6 +44,12 @@ import os
 ///     NetworkExtension - not this process - holds the backlog under sustained pressure.
 ///   * **On-demand writes.** The write source is suspended while the core end is not writable
 ///     and resumed on the next descriptor event; there is no polling timer.
+///   * **Optional memory gate.** A provider-owned, versioned `PacketFlowMemoryPolicy` can freeze
+///     new uplink reads and/or tighten the existing admission budget. It never discards the
+///     queued backlog or suspends the downlink. A `readPackets` completion already in flight may
+///     still arrive once after the freeze; that settlement is counted. The clear gate is never
+///     used as an action: this bridge slice has no "trim by dropping valid pending frames" verb.
+///     Observable `pendingBytes` is admission backlog; retained counters include the sent prefix.
 ///   * **FD ownership.** `start()` returns the core end. libbox dups it immediately inside
 ///     `OpenInterface` and owns that copy. This class keeps its own copy of the core end for the
 ///     life of the bridge, because the descriptor number handed to libbox must stay valid until
@@ -86,6 +92,26 @@ final class PacketFlowBridge {
         let socketBufferBytes: Int
         let readSourceSuspended: Bool
         let uplinkReadsDeferred: UInt64
+        /// Bridge generation (also embedded in every delayed callback's guard).
+        let generation: UInt64
+        /// Optional memory gate, changed only on this bridge's serial queue.
+        let appliedPolicyGeneration: UInt64
+        let appliedPolicyVersion: UInt64
+        let freezeReads: Bool
+        let effectiveMaxPendingPackets: Int
+        let effectiveMaxPendingBytes: Int
+        let lastMemoryApplyResult: PacketFlowMemoryApplyResult?
+        /// Backlog counters (`pendingPackets`/`pendingBytes`) count only frames not yet sent.
+        /// Retained counters include the already-sent prefix still referenced by the array.
+        let retainedPendingFrames: Int
+        let retainedPendingBytes: Int
+        /// Slot capacity of pendingToCore, not payload heap bytes. `capacityBytes` is an estimate
+        /// (slot count * MemoryLayout<PendingFrame>.stride); actual Data allocation is not claimed.
+        let pendingArrayCapacityFrames: Int
+        let pendingArrayCapacityBytes: Int
+        let receiveBufferBytes: Int
+        let inFlightReadCallbacks: Int
+        let frozenReadCallbacks: UInt64
     }
 
     enum BridgeError: LocalizedError {
@@ -192,6 +218,10 @@ final class PacketFlowBridge {
     private var running = false
     private var didFail = false
     private var generation: UInt64 = 0
+    /// All memory-gate reads and writes happen on `queue` (or synchronously before start on it).
+    private var memoryState = PacketFlowMemoryState()
+    private var lastMemoryApplyResult: PacketFlowMemoryApplyResult?
+    private var frozenReadCallbacks: UInt64 = 0
     private var flowReadOutstanding = false
     private var flowReadDeferred = false
     private var coreDrainScheduled = false
@@ -260,9 +290,12 @@ final class PacketFlowBridge {
     ///
     /// The returned descriptor is this bridge's own copy of the core end. libbox dups it inside
     /// `OpenInterface` immediately after `openTun` returns; `stop()` closes this copy.
-    func start() throws -> Int32 {
+    func start(memoryPolicy: PacketFlowMemoryPolicy? = nil) throws -> Int32 {
         try onQueue {
             guard !running else {
+                if let memoryPolicy {
+                    lastMemoryApplyResult = applyMemoryPolicyOnQueue(memoryPolicy)
+                }
                 return coreFileDescriptor
             }
             var descriptors = [Int32](repeating: -1, count: 2)
@@ -282,6 +315,12 @@ final class PacketFlowBridge {
             running = true
             didFail = false
             generation &+= 1
+            memoryState.reset()
+            lastMemoryApplyResult = nil
+            frozenReadCallbacks = 0
+            if let memoryPolicy {
+                lastMemoryApplyResult = applyMemoryPolicyOnQueue(memoryPolicy)
+            }
             uplinkFaults = faultWindow
             downlinkFaults = faultWindow
             installSources()
@@ -300,31 +339,93 @@ final class PacketFlowBridge {
 
     func snapshot() -> Snapshot {
         onQueue {
-            Snapshot(
-                packetsFromSystem: packetsFromSystem,
-                bytesFromSystem: bytesFromSystem,
-                packetsToCore: packetsToCore,
-                bytesToCore: bytesToCore,
-                packetsToSystem: packetsToSystem,
-                bytesToSystem: bytesToSystem,
-                readCallbacks: readCallbacks,
-                systemWriteCalls: systemWriteCalls,
-                maxSystemWriteBatch: maxSystemWriteBatch,
-                droppedToCore: droppedToCore,
-                droppedToSystem: droppedToSystem,
-                sendWouldBlockCount: sendWouldBlockCount,
-                receiveWouldBlockCount: receiveWouldBlockCount,
-                sendBackoffCount: sendBackoffCount,
-                receiveBackoffCount: receiveBackoffCount,
-                transientFaultCount: transientFaultCount,
-                packetWriteRejectedCount: packetWriteRejectedCount,
+            makeSnapshot()
+        }
+    }
+
+    /// Applies one optional memory policy on the bridge's serial queue. The queue is the sole
+    /// owner of the gate; this call never touches the queue from inside a completion/source
+    /// callback (onQueue is re-entrant for callbacks already running there).
+    @discardableResult
+    func applyMemoryPolicy(_ policy: PacketFlowMemoryPolicy) -> PacketFlowMemoryApplyResult {
+        onQueue {
+            guard running else {
+                return PacketFlowMemoryApplyResult(
+                    accepted: false,
+                    applied: false,
+                    reason: .bridgeStopped,
+                    policyGeneration: policy.generation,
+                    policyVersion: policy.version,
+                    bridgeGeneration: generation,
+                    appliedPolicyGeneration: memoryState.appliedGeneration,
+                    appliedPolicyVersion: memoryState.appliedVersion
+                )
+            }
+            return applyMemoryPolicyOnQueue(policy)
+        }
+    }
+
+    private func applyMemoryPolicyOnQueue(_ policy: PacketFlowMemoryPolicy) -> PacketFlowMemoryApplyResult {
+        let wasFrozen = memoryState.freezeReads
+        let result = memoryState.apply(policy, baseBudget: budget, bridgeGeneration: generation)
+        lastMemoryApplyResult = result
+        if result.accepted, wasFrozen, !memoryState.freezeReads {
+            // The gate state was already read inside this serial queue. Unfreezing re-arms only
+            // the missing read request; the downlink write source was never suspended for it.
+            scheduleFlowRead()
+        }
+        return result
+    }
+
+    /// Revokes the current gate for an owner generation that is being retired. The caller already
+    /// records the retired generation in the provider store; this only clears the live bridge.
+    @discardableResult
+    func retireMemoryPolicy(_ policyGeneration: UInt64) -> PacketFlowMemoryApplyResult? {
+        onQueue {
+            guard running else {
+                return nil
+            }
+            let wasFrozen = memoryState.freezeReads
+            guard let result = memoryState.retire(
+                generation: policyGeneration,
+                bridgeGeneration: generation
+            ) else {
+                return nil
+            }
+            lastMemoryApplyResult = result
+            if wasFrozen {
+                scheduleFlowRead()
+            }
+            return result
+        }
+    }
+
+    /// Public (module-independent) memory view over this bridge generation. `pendingBytes` is the
+    /// admission backlog only; retained counters include the sent prefix still referenced by the
+    /// array. Logical bytes only, never RSS.
+    func memoryControlSnapshot() -> PacketFlowMemorySnapshot? {
+        onQueue {
+            guard running else { return nil }
+            let effective = memoryState.effectiveBudget(baseBudget: budget)
+            return PacketFlowMemorySnapshot(
+                generation: generation,
+                appliedPolicyGeneration: memoryState.appliedGeneration,
+                appliedPolicyVersion: memoryState.appliedVersion,
+                freezeReads: memoryState.freezeReads,
+                maxPendingPackets: effective.maxPendingPackets,
+                maxPendingBytes: effective.maxPendingBytes,
                 pendingPackets: pendingToCore.count - pendingHead,
                 pendingBytes: pendingBytes,
-                peakPendingPackets: peakPendingPackets,
-                peakPendingBytes: peakPendingBytes,
-                socketBufferBytes: socketBufferBytes,
-                readSourceSuspended: !readSourceIsResumed,
-                uplinkReadsDeferred: uplinkReadsDeferred
+                retainedPendingFrames: pendingToCore.count,
+                retainedPendingBytes: pendingToCore.reduce(0) { $0 + $1.frame.count },
+                pendingArrayCapacityFrames: pendingToCore.capacity,
+                pendingArrayCapacityBytes: pendingToCore.capacity * MemoryLayout<PendingFrame>.stride,
+                receiveBufferBytes: receiveBuffer.count,
+                inFlightReadCallbacks: flowReadOutstanding ? 1 : 0,
+                frozenReadCallbacks: frozenReadCallbacks,
+                droppedToCore: droppedToCore,
+                droppedToSystem: droppedToSystem,
+                lastApplyResult: lastMemoryApplyResult
             )
         }
     }
@@ -396,7 +497,7 @@ final class PacketFlowBridge {
     /// half the budget; the write source resumes it when the core drains the queue, which is how
     /// the system's own buffers become the backlog instead of this process's memory.
     private func scheduleFlowRead() {
-        guard running, !flowReadOutstanding, !flowReadDeferred else { return }
+        guard running, !memoryState.freezeReads, !flowReadOutstanding, !flowReadDeferred else { return }
         flowReadOutstanding = true
         let requestGeneration = generation
         packetFlow.readPackets { [weak self] packets, protocols in
@@ -405,6 +506,11 @@ final class PacketFlowBridge {
                 guard self.running, self.generation == requestGeneration else { return }
                 self.flowReadOutstanding = false
                 self.readCallbacks &+= 1
+                if self.memoryState.freezeReads {
+                    // This request was issued before the freeze. It is the one late in-flight
+                    // completion allowed through; the next scheduleFlowRead is suppressed.
+                    self.frozenReadCallbacks &+= 1
+                }
                 self.handleReadBatch(packets, protocols)
             }
         }
@@ -440,7 +546,8 @@ final class PacketFlowBridge {
 
     private func enqueueToCore(_ frame: Data) {
         let pendingPackets = pendingToCore.count - pendingHead
-        guard budget.admits(pendingPackets: pendingPackets, pendingBytes: pendingBytes, frameBytes: frame.count) else {
+        let effectiveBudget = memoryState.effectiveBudget(baseBudget: budget)
+        guard effectiveBudget.admits(pendingPackets: pendingPackets, pendingBytes: pendingBytes, frameBytes: frame.count) else {
             droppedToCore &+= 1
             return
         }
@@ -505,7 +612,9 @@ final class PacketFlowBridge {
             scheduleFlushBackoff()
             return
         }
-        pendingToCore.removeAll(keepingCapacity: true)
+        // R3: a fully drained queue no longer references any sent prefix or Data. Release the
+        // backing slot storage too, and let the next snapshot observe the real capacity drop.
+        pendingToCore.removeAll(keepingCapacity: false)
         pendingHead = 0
         pendingBytes = 0
         if sentAny {
@@ -522,7 +631,8 @@ final class PacketFlowBridge {
     private func deferFlowReadIfBacklogged() {
         guard !flowReadDeferred else { return }
         let pendingPackets = pendingToCore.count - pendingHead
-        guard !budget.shouldResumeUplink(pendingPackets: pendingPackets) else { return }
+        let effectiveBudget = memoryState.effectiveBudget(baseBudget: budget)
+        guard !effectiveBudget.shouldResumeUplink(pendingPackets: pendingPackets) else { return }
         flowReadDeferred = true
         uplinkReadsDeferred &+= 1
     }
@@ -838,7 +948,11 @@ final class PacketFlowBridge {
     }
 
     private func makeSnapshot() -> Snapshot {
-        Snapshot(
+        let effectiveBudget = memoryState.effectiveBudget(baseBudget: budget)
+        let pendingFrames = pendingToCore.count
+        let pendingFrameBytes = pendingToCore.reduce(0) { $0 + $1.frame.count }
+        let arrayCapacityFrames = pendingToCore.capacity
+        return Snapshot(
             packetsFromSystem: packetsFromSystem,
             bytesFromSystem: bytesFromSystem,
             packetsToCore: packetsToCore,
@@ -862,7 +976,21 @@ final class PacketFlowBridge {
             peakPendingBytes: peakPendingBytes,
             socketBufferBytes: socketBufferBytes,
             readSourceSuspended: !readSourceIsResumed,
-            uplinkReadsDeferred: uplinkReadsDeferred
+            uplinkReadsDeferred: uplinkReadsDeferred,
+            generation: generation,
+            appliedPolicyGeneration: memoryState.appliedGeneration,
+            appliedPolicyVersion: memoryState.appliedVersion,
+            freezeReads: memoryState.freezeReads,
+            effectiveMaxPendingPackets: effectiveBudget.maxPendingPackets,
+            effectiveMaxPendingBytes: effectiveBudget.maxPendingBytes,
+            lastMemoryApplyResult: lastMemoryApplyResult,
+            retainedPendingFrames: pendingFrames,
+            retainedPendingBytes: pendingFrameBytes,
+            pendingArrayCapacityFrames: arrayCapacityFrames,
+            pendingArrayCapacityBytes: arrayCapacityFrames * MemoryLayout<PendingFrame>.stride,
+            receiveBufferBytes: receiveBuffer.count,
+            inFlightReadCallbacks: flowReadOutstanding ? 1 : 0,
+            frozenReadCallbacks: frozenReadCallbacks
         )
     }
 
@@ -885,7 +1013,12 @@ final class PacketFlowBridge {
             + "pending peak \(snapshot.peakPendingPackets)/\(snapshot.peakPendingBytes) B, "
             + "would-block \(snapshot.sendWouldBlockCount)/\(snapshot.receiveWouldBlockCount), "
             + "backoff \(snapshot.sendBackoffCount)/\(snapshot.receiveBackoffCount), "
-            + "faults \(snapshot.transientFaultCount), deferred reads \(snapshot.uplinkReadsDeferred)"
+            + "faults \(snapshot.transientFaultCount), deferred reads \(snapshot.uplinkReadsDeferred), "
+            + "retained \(snapshot.retainedPendingFrames)/\(snapshot.retainedPendingBytes) B "
+            + "slots \(snapshot.pendingArrayCapacityFrames), "
+            + "memory v\(snapshot.appliedPolicyVersion) g\(snapshot.appliedPolicyGeneration) "
+            + "freeze \(snapshot.freezeReads) caps \(snapshot.effectiveMaxPendingPackets)/\(snapshot.effectiveMaxPendingBytes), "
+            + "frozen read callbacks \(snapshot.frozenReadCallbacks)"
     }
 }
 
