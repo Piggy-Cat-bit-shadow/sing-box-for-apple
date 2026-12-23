@@ -62,7 +62,9 @@ public final class ExtensionPlatformInterface: PlatformInterface, CommandServerH
     /// does not forward for Personal Hotspot clients.
     private static let networkExtensionDefaultMTU = 4064
 
-    private let tunnel: ExtensionProvider
+    // M09: ExtensionMemoryControl (another file in this module) forwards the optional memory
+    // receiver through this provider. Module-internal access is enough; not public API.
+    let tunnel: ExtensionProvider
     private var networkSettings: NEPacketTunnelNetworkSettings?
 
     init(_ tunnel: ExtensionProvider) {
