@@ -15,7 +15,7 @@ public extension SetupOptions {
         oomKillerEnabled: Bool = false,
         oomKillerDisabled: Bool = false,
         oomMemoryLimit: Int64 = 0,
-        powerReportEnabled: Bool = false
+        powerReportEnabled: Bool = DiagnosticDefaults.powerReportEnabled
     ) {
         self.init(
             basePath: basePath,
