@@ -105,13 +105,14 @@ public struct HakoPowerReportListView: View {
         // navigation row is every other platform's. Collapsing it removed the only caller the
         // ported `HakoReportLabel` ever had, which left it declared and unreachable.
         #if os(tvOS)
-            HakoReportLabel(date: report.date, isRead: report.isRead, origin: report.origin)
+            HakoReportLabel(date: report.date, isRead: report.isRead, origin: report.origin, state: report.state)
         #else
             HakoNavigationRow(
                 title: report.date.formatted(date: .abbreviated, time: .shortened),
-                subtitle: report.origin == ReportArchive.tvOSDeviceOrigin
+                subtitle: (report.origin == ReportArchive.tvOSDeviceOrigin
                     ? String(localized: "From Apple TV")
-                    : String(localized: "From this device"),
+                    : String(localized: "From this device"))
+                    + (report.state.isComplete ? "" : " · " + report.state.displayName),
                 systemImage: "battery.50percent",
                 tint: HakoAccentRole.neutral.color,
                 badge: report.isRead ? nil : String(localized: "Unread"),

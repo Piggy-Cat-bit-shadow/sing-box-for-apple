@@ -94,7 +94,7 @@ public struct PowerReportListView: View {
     }
 
     private func reportLabel(_ report: PowerReport) -> some View {
-        ReportLabel(date: report.date, isRead: report.isRead, origin: report.origin)
+        ReportLabel(date: report.date, isRead: report.isRead, origin: report.origin, state: report.state)
     }
 
     private func restartService() async {

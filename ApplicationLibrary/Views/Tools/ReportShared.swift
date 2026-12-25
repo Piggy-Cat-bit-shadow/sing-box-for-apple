@@ -12,6 +12,7 @@ struct ReportLabel: View {
     let isRead: Bool
     let origin: String?
     var kind: String?
+    var state: PowerReportState? = nil
 
     var body: some View {
         HStack(spacing: 8) {
@@ -31,6 +32,11 @@ struct ReportLabel: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                if let state, !state.isComplete {
+                    Text(state.displayName)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
         }
     }
@@ -73,32 +79,9 @@ struct ReportFileContentView: View {
         .navigationTitle(displayName)
     }
 
-    private static let maxContentBytes: UInt64 = 2 * 1024 * 1024
-
     private nonisolated static func loadContent(fileURL: URL) async -> String {
         await BlockingIO.run {
-            guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
-                return ""
-            }
-            defer { try? handle.close() }
-            let size = (try? handle.seekToEnd()) ?? 0
-            var truncated = false
-            if size > maxContentBytes {
-                truncated = true
-                try? handle.seek(toOffset: size - maxContentBytes)
-            } else {
-                try? handle.seek(toOffset: 0)
-            }
-            guard let data = try? handle.readToEnd(), var content = String(data: data, encoding: .utf8) else {
-                return ""
-            }
-            if truncated {
-                if let lineStart = content.firstIndex(of: "\n") {
-                    content = String(content[content.index(after: lineStart)...])
-                }
-                content = "…\n" + content
-            }
-            return content
+            PowerReportArchive.previewContent(for: fileURL)
         }
     }
 }
