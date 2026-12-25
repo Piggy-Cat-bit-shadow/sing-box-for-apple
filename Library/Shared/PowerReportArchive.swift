@@ -41,6 +41,7 @@ public enum PowerReportArchive {
     static let completionMarkerFileName = "report.complete"
     static let incompleteDraftPrefix = "power_draft.incomplete-"
     static let unarchivedDraftPrefix = "power_draft.unarchived-"
+    public static let reportStatusFileName = "report.status.json"
     public static let maxPreviewBytes: UInt64 = 2 * 1024 * 1024
     private static let previewHeadBudget: UInt64 = maxPreviewBytes / 4
     private static let previewMarkerReserve: UInt64 = 4096
@@ -49,43 +50,136 @@ public enum PowerReportArchive {
         FilePath.workingDirectory.appendingPathComponent("power_reports", isDirectory: true)
     }
 
-    /// Normal archives and the two recovery-quarantine families that the Go recorder writes as
-    /// siblings of power_reports. Quarantined rows keep their identity and state; they are never
-    /// relabelled as complete archives.
-    static func artifactContainers() -> [(url: URL, quarantineState: PowerReportState?)] {
+    /// Normal archives are children of the one `power_reports` container. Go's recovery instead
+    /// renames the whole `power_draft` directory to a `power_draft.incomplete-*` (or
+    /// `.unarchived-*`) sibling: its `metadata.json`, `events.jsonl` and `timeline.jsonl` are
+    /// direct children, so the quarantine directory ITSELF is the report. Enumerating it as a
+    /// container would filter every real report file out as "not a directory".
+    static func artifactURLs() -> [(url: URL, state: PowerReportState)] {
+        let fileManager = FileManager.default
         let parent = reportsDirectory.deletingLastPathComponent()
-        let urls = (try? FileManager.default.contentsOfDirectory(
+        var artifacts: [(url: URL, state: PowerReportState)] = []
+        let siblings = (try? fileManager.contentsOfDirectory(
             at: parent, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles
         )) ?? []
-        var containers: [(url: URL, quarantineState: PowerReportState?)] = []
-        for url in urls {
+        for url in siblings {
+            guard quarantineState(forDirectoryName: url.lastPathComponent) != nil,
+                  (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            else {
+                continue
+            }
+            artifacts.append((url, state(for: url)))
+        }
+        let archived = (try? fileManager.contentsOfDirectory(
+            at: reportsDirectory, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles
+        )) ?? []
+        for url in archived {
             guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
                 continue
             }
-            let name = url.lastPathComponent
-            if name == "power_reports" {
-                containers.append((url, nil))
-            } else if name.hasPrefix(incompleteDraftPrefix) {
-                containers.append((url, .incompleteDraft))
-            } else if name.hasPrefix(unarchivedDraftPrefix) {
-                containers.append((url, .unarchivedDraft))
-            }
+            artifacts.append((url, state(for: url)))
         }
-        return containers
+        return artifacts
     }
 
-    static func state(for artifactURL: URL, quarantineState: PowerReportState? = nil) -> PowerReportState {
-        if let quarantineState {
-            return quarantineState
-        }
+    static func quarantineState(forDirectoryName name: String) -> PowerReportState? {
+        if name.hasPrefix(incompleteDraftPrefix) { return .incompleteDraft }
+        if name.hasPrefix(unarchivedDraftPrefix) { return .unarchivedDraft }
+        return nil
+    }
+
+    /// Derived from the actual completion marker: the directory name is never the completeness
+    /// proof. Quarantined names only say where Go's recovery put the directory.
+    static func state(for artifactURL: URL) -> PowerReportState {
         let marker = artifactURL.appendingPathComponent(completionMarkerFileName)
-        return FileManager.default.fileExists(atPath: marker.path) ? .complete : .incompleteArchive
+        let complete = FileManager.default.fileExists(atPath: marker.path)
+        if quarantineState(forDirectoryName: artifactURL.lastPathComponent) != nil {
+            return complete ? .unarchivedDraft : .incompleteDraft
+        }
+        return complete ? .complete : .incompleteArchive
     }
 
     static func removeAllArtifacts() {
-        for container in artifactContainers() {
-            try? FileManager.default.removeItem(at: container.url)
+        for artifact in artifactURLs() {
+            try? FileManager.default.removeItem(at: artifact.url)
         }
+    }
+
+    /// Offline-reader annotation matching the desktop reader's `report.status.json` fields.
+    /// `complete` and `hasCompletionMarker` are facts about the real completion marker; this
+    /// document is never a completion marker and is never written into the report directory.
+    public struct PowerReportStatusDocument: Codable, Equatable, Sendable {
+        public let name: String
+        public let complete: Bool
+        public let hasCompletionMarker: Bool
+        public let inQuarantine: Bool
+        public let state: String
+        public let message: String
+    }
+
+    /// nil for a complete canonical archive (no annotation needed). A canonical directory missing
+    /// its marker and both quarantine families get an explicit status; only an explicit
+    /// `complete=false,hasCompletionMarker=false` document lets the reader accept a missing JSONL
+    /// member or a partial trailing record. Nothing here writes `report.complete`.
+    static func statusDocument(for artifactURL: URL) -> PowerReportStatusDocument? {
+        let name = artifactURL.lastPathComponent
+        switch state(for: artifactURL) {
+        case .complete:
+            return nil
+        case .incompleteDraft:
+            return PowerReportStatusDocument(
+                name: name, complete: false, hasCompletionMarker: false, inQuarantine: true,
+                state: "incompleteDraft",
+                message: "recording is incomplete: no report.complete marker; preserved data is a trusted prefix only"
+            )
+        case .unarchivedDraft:
+            return PowerReportStatusDocument(
+                name: name, complete: true, hasCompletionMarker: true, inQuarantine: true,
+                state: "unarchivedComplete",
+                message: "recording is complete but its canonical archive could not be created"
+            )
+        case .incompleteArchive:
+            return PowerReportStatusDocument(
+                name: name, complete: false, hasCompletionMarker: false, inQuarantine: false,
+                state: "missingCompletionMarker",
+                message: "report directory has no report.complete marker"
+            )
+        }
+    }
+
+    /// Stages the exact directory an export zips. The source is never touched: imports/filters
+    /// and the status annotation exist only in the copy. The live ZIP path (Tools and Hako both
+    /// call `createReportZip`) uses this, so a quarantined directory's direct files survive and
+    /// the offline reader can recognise the incomplete draft.
+    @discardableResult
+    static func prepareExportStaging(reportID: String,
+                                     fileURL: URL,
+                                     cacheSubdirectory: String,
+                                     includeConfig: Bool,
+                                     includeLog: Bool) throws -> URL
+    {
+        let fileManager = FileManager.default
+        let tempDir = FilePath.cacheDirectory.appendingPathComponent(cacheSubdirectory, isDirectory: true)
+        try? fileManager.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let strippedURL = tempDir.appendingPathComponent(reportID, isDirectory: true)
+        try? fileManager.removeItem(at: strippedURL)
+        try fileManager.copyItem(at: fileURL, to: strippedURL)
+        try? fileManager.removeItem(at: strippedURL.appendingPathComponent(ReportArchive.readMarkerFileName))
+        if !includeConfig {
+            try? fileManager.removeItem(at: strippedURL.appendingPathComponent(ReportArchive.configFileName))
+        }
+        if !includeLog {
+            try? fileManager.removeItem(at: strippedURL.appendingPathComponent(ReportArchive.goLogFileName))
+            try? fileManager.removeItem(at: strippedURL.appendingPathComponent(ReportArchive.nativeLogFileName))
+        }
+        let statusURL = strippedURL.appendingPathComponent(reportStatusFileName)
+        try? fileManager.removeItem(at: statusURL)
+        if let status = statusDocument(for: fileURL) {
+            var data = try JSONEncoder().encode(status)
+            data.append(0x0A)
+            try data.write(to: statusURL, options: .atomic)
+        }
+        return strippedURL
     }
 
     /// Readable preview for any report text file. Small files are returned unchanged. Larger files

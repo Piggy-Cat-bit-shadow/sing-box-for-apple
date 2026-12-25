@@ -94,17 +94,13 @@ struct ReportFileContentView: View {
             try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
             let tempURL = tempDir.appendingPathComponent(encrypt ? "\(reportID).zip.age" : "\(reportID).zip")
             try? FileManager.default.removeItem(at: tempURL)
-            let strippedURL = tempDir.appendingPathComponent(reportID, isDirectory: true)
-            try? FileManager.default.removeItem(at: strippedURL)
-            try FileManager.default.copyItem(at: fileURL, to: strippedURL)
-            try? FileManager.default.removeItem(at: strippedURL.appendingPathComponent(ReportArchive.readMarkerFileName))
-            if !includeConfig {
-                try? FileManager.default.removeItem(at: strippedURL.appendingPathComponent(ReportArchive.configFileName))
-            }
-            if !includeLog {
-                try? FileManager.default.removeItem(at: strippedURL.appendingPathComponent(ReportArchive.goLogFileName))
-                try? FileManager.default.removeItem(at: strippedURL.appendingPathComponent(ReportArchive.nativeLogFileName))
-            }
+            let strippedURL = try PowerReportArchive.prepareExportStaging(
+                reportID: reportID,
+                fileURL: fileURL,
+                cacheSubdirectory: cacheSubdirectory,
+                includeConfig: includeConfig,
+                includeLog: includeLog
+            )
             defer { try? FileManager.default.removeItem(at: strippedURL) }
             try createZipArchive(strippedURL.path, tempURL.path, encrypt)
             return tempURL

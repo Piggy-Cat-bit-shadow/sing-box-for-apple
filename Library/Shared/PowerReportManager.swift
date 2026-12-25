@@ -104,36 +104,26 @@ public class PowerReportManager {
 
     private nonisolated static func scanReports() -> [PowerReport] {
         var scanned: [PowerReport] = []
-        for container in PowerReportArchive.artifactContainers() {
-            guard let files = try? FileManager.default.contentsOfDirectory(
-                at: container.url, includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
-                options: .skipsHiddenFiles
-            ) else {
+        let fileManager = FileManager.default
+        for artifact in PowerReportArchive.artifactURLs() {
+            let url = artifact.url
+            // A report the fixture wrote is only a report while the fixture is running.
+            let marker = url.appendingPathComponent(ReportArchive.fixtureMarkerFileName)
+            guard Variant.screenshotMode || !fileManager.fileExists(atPath: marker.path) else {
                 continue
             }
-            scanned.append(contentsOf: files
-                .filter {
-                    (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                }
-                .filter { url in
-                    // A report the fixture wrote is only a report while the fixture is running.
-                    let marker = url.appendingPathComponent(ReportArchive.fixtureMarkerFileName)
-                    return Variant.screenshotMode || !FileManager.default.fileExists(atPath: marker.path)
-                }
-                .map { url -> PowerReport in
-                    let date = PowerReportArchive.reportDate(for: url)
-                        ?? (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-                        ?? Date.distantPast
-                    let origin = PowerReportArchive.readMetadata(for: url)?.deviceOrigin
-                    return PowerReport(
-                        id: url.lastPathComponent,
-                        date: date,
-                        fileURL: url,
-                        isRead: FileManager.default.fileExists(atPath: url.appendingPathComponent(ReportArchive.readMarkerFileName).path),
-                        origin: origin,
-                        state: PowerReportArchive.state(for: url, quarantineState: container.quarantineState)
-                    )
-                })
+            let date = PowerReportArchive.reportDate(for: url)
+                ?? (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                ?? Date.distantPast
+            let origin = PowerReportArchive.readMetadata(for: url)?.deviceOrigin
+            scanned.append(PowerReport(
+                id: url.lastPathComponent,
+                date: date,
+                fileURL: url,
+                isRead: fileManager.fileExists(atPath: url.appendingPathComponent(ReportArchive.readMarkerFileName).path),
+                origin: origin,
+                state: artifact.state
+            ))
         }
         return scanned.sorted {
             if $0.date != $1.date {
