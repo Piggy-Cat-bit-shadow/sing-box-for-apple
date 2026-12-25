@@ -498,6 +498,12 @@ final class PacketFlowBridge {
     /// the system's own buffers become the backlog instead of this process's memory.
     private func scheduleFlowRead() {
         guard running, !memoryState.freezeReads, !flowReadOutstanding, !flowReadDeferred else { return }
+        // A scheduled flush backoff skips `flushPendingToCore`, so the would-block path that
+        // normally records the deferral did not run. Check the effective low-water mark before
+        // every new read too: otherwise backoff lets further completions push the queue to its
+        // admission cap and drop packets that NetworkExtension could still have held.
+        deferFlowReadIfBacklogged()
+        guard !flowReadDeferred else { return }
         flowReadOutstanding = true
         let requestGeneration = generation
         packetFlow.readPackets { [weak self] packets, protocols in
@@ -631,8 +637,7 @@ final class PacketFlowBridge {
     private func deferFlowReadIfBacklogged() {
         guard !flowReadDeferred else { return }
         let pendingPackets = pendingToCore.count - pendingHead
-        let effectiveBudget = memoryState.effectiveBudget(baseBudget: budget)
-        guard !effectiveBudget.shouldResumeUplink(pendingPackets: pendingPackets) else { return }
+        guard memoryState.shouldDeferRead(pendingPackets: pendingPackets, baseBudget: budget) else { return }
         flowReadDeferred = true
         uplinkReadsDeferred &+= 1
     }

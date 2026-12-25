@@ -143,4 +143,82 @@ final class PacketFlowMemoryPolicyTests: XCTestCase {
         XCTAssertEqual(state.effectiveBudget(baseBudget: base).maxPendingPackets, base.maxPendingPackets)
         XCTAssertNil(state.retire(generation: 11, bridgeGeneration: 5), "retire is one-shot")
     }
+
+    func testRetireRejectsALateApplyForTheRetiredGeneration() {
+        var state = PacketFlowMemoryState()
+        let first = PacketFlowMemoryPolicy(
+            generation: 21, version: 3, freezeReads: true, maxPendingPackets: 8
+        )
+        XCTAssertTrue(state.apply(first, baseBudget: base, bridgeGeneration: 9).applied)
+        let retired = state.retire(generation: 21, bridgeGeneration: 9)
+        XCTAssertEqual(retired?.reason, .retired)
+        XCTAssertFalse(state.freezeReads)
+
+        // The receiver cleared its store and retired generation 21 before this in-flight apply
+        // reached the bridge's serial queue. Retirement must fence the generation, not merely
+        // clear the state it happens to see: otherwise the late apply re-freezes the live bridge
+        // after the owner was told the gate was retired.
+        let late = PacketFlowMemoryPolicy(
+            generation: 21, version: 4, freezeReads: true, maxPendingPackets: 4
+        )
+        let lateResult = state.apply(late, baseBudget: base, bridgeGeneration: 9)
+        XCTAssertFalse(lateResult.accepted)
+        XCTAssertEqual(lateResult.reason, .staleGeneration)
+        XCTAssertFalse(state.freezeReads)
+        XCTAssertEqual(state.effectiveBudget(baseBudget: base).maxPendingPackets, base.maxPendingPackets)
+
+        // Resetting the applied gate for a new bridge start must not re-open the retired epoch.
+        state.reset()
+        XCTAssertEqual(state.apply(late, baseBudget: base, bridgeGeneration: 10).reason, .staleGeneration)
+
+        let successor = PacketFlowMemoryPolicy(generation: 22, version: 1, maxPendingPackets: 16)
+        XCTAssertEqual(state.apply(successor, baseBudget: base, bridgeGeneration: 10).reason, .applied)
+    }
+
+    func testRetireFencesANewerVersionThatNeverReachedTheBridge() {
+        var state = PacketFlowMemoryState()
+        let first = PacketFlowMemoryPolicy(generation: 31, version: 1, maxPendingPackets: 16)
+        XCTAssertTrue(state.apply(first, baseBudget: base, bridgeGeneration: 4).applied)
+        // The provider accepted version 2 and released its store lock; the retirement's bridge
+        // call wins the serial queue before that apply. It must still fence generation 31.
+        XCTAssertEqual(state.retire(generation: 31, bridgeGeneration: 4)?.reason, .retired)
+
+        let late = PacketFlowMemoryPolicy(generation: 31, version: 2, freezeReads: true)
+        let lateResult = state.apply(late, baseBudget: base, bridgeGeneration: 4)
+        XCTAssertFalse(lateResult.accepted, "a retired generation cannot be re-authorized by a late newer version")
+        XCTAssertEqual(lateResult.reason, .staleGeneration)
+        XCTAssertFalse(state.freezeReads)
+    }
+
+    func testRetireRecordsItsGenerationEvenWhenNoVersionWasApplied() {
+        var state = PacketFlowMemoryState()
+        // The provider accepted generation 41's first policy and released its lock. The
+        // retirement reaches the bridge before that first apply: there is nothing to clear yet,
+        // but the generation must still be fenced against the late apply.
+        XCTAssertNil(state.retire(generation: 41, bridgeGeneration: 2))
+        let late = PacketFlowMemoryPolicy(generation: 41, version: 1, freezeReads: true)
+        let lateResult = state.apply(late, baseBudget: base, bridgeGeneration: 2)
+        XCTAssertFalse(lateResult.accepted)
+        XCTAssertEqual(lateResult.reason, .staleGeneration)
+        XCTAssertFalse(state.freezeReads)
+        XCTAssertEqual(state.effectiveBudget(baseBudget: base).maxPendingPackets, base.maxPendingPackets)
+
+        let successor = PacketFlowMemoryPolicy(generation: 42, version: 1)
+        XCTAssertEqual(state.apply(successor, baseBudget: base, bridgeGeneration: 2).reason, .applied)
+    }
+
+    func testTightenedBudgetDefersANewReadAtItsOwnLowWaterMark() {
+        var state = PacketFlowMemoryState()
+        let critical = PacketFlowMemoryPolicy(generation: 6, version: 2, maxPendingPackets: 16)
+        XCTAssertEqual(state.apply(critical, baseBudget: base, bridgeGeneration: 3).reason, .applied)
+        XCTAssertFalse(state.shouldDeferRead(pendingPackets: 8, baseBudget: base),
+                       "half of the tightened 16-packet cap may read again")
+        XCTAssertTrue(state.shouldDeferRead(pendingPackets: 9, baseBudget: base),
+                      "the low-water mark is the tightened budget's 8, not the base budget's 32")
+
+        let released = PacketFlowMemoryPolicy(generation: 6, version: 3)
+        XCTAssertEqual(state.apply(released, baseBudget: base, bridgeGeneration: 3).reason, .applied)
+        XCTAssertFalse(state.shouldDeferRead(pendingPackets: 32, baseBudget: base))
+        XCTAssertTrue(state.shouldDeferRead(pendingPackets: 33, baseBudget: base))
+    }
 }
