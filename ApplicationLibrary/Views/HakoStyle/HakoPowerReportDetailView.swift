@@ -63,7 +63,7 @@ public struct HakoPowerReportDetailView: View {
                 let zipURL = try await createReportZip(
                     reportID: report.id, fileURL: report.fileURL,
                     cacheSubdirectory: ReportType.power.directoryName, includeConfig: includeConfig, includeLog: includeLog,
-                    encrypt: useAgeEncryption
+                    encrypt: useAgeEncryption, reportType: .power
                 )
                 exportDocument = HakoReportZipDocument(url: zipURL)
                 showExporter = true
@@ -77,7 +77,7 @@ public struct HakoPowerReportDetailView: View {
                 let zipURL = try await createReportZip(
                     reportID: report.id, fileURL: report.fileURL,
                     cacheSubdirectory: ReportType.power.directoryName, includeConfig: includeConfig, includeLog: includeLog,
-                    encrypt: useAgeEncryption
+                    encrypt: useAgeEncryption, reportType: .power
                 )
                 #if os(iOS)
                     presentShareSheet(zipURL)

@@ -151,12 +151,21 @@ public enum PowerReportArchive {
     /// and the status annotation exist only in the copy. The live ZIP path (Tools and Hako both
     /// call `createReportZip`) uses this, so a quarantined directory's direct files survive and
     /// the offline reader can recognise the incomplete draft.
+    ///
+    /// `createReportZip` is shared with OOM and crash report exports. Only a Power Report export
+    /// may include a Power draft status document: pass `includePowerReportStatus: true` only from
+    /// the Power path. OOM/crash directories have no `report.complete` either, so deriving this
+    /// from the directory alone would label them as incomplete Power drafts.
+    ///
+    /// This is public because `createReportZip` lives in the ApplicationLibrary module, while
+    /// this archive type is in the Library module.
     @discardableResult
-    static func prepareExportStaging(reportID: String,
-                                     fileURL: URL,
-                                     cacheSubdirectory: String,
-                                     includeConfig: Bool,
-                                     includeLog: Bool) throws -> URL
+    public static func prepareExportStaging(reportID: String,
+                                            fileURL: URL,
+                                            cacheSubdirectory: String,
+                                            includeConfig: Bool,
+                                            includeLog: Bool,
+                                            includePowerReportStatus: Bool) throws -> URL
     {
         let fileManager = FileManager.default
         let tempDir = FilePath.cacheDirectory.appendingPathComponent(cacheSubdirectory, isDirectory: true)
@@ -174,7 +183,7 @@ public enum PowerReportArchive {
         }
         let statusURL = strippedURL.appendingPathComponent(reportStatusFileName)
         try? fileManager.removeItem(at: statusURL)
-        if let status = statusDocument(for: fileURL) {
+        if includePowerReportStatus, let status = statusDocument(for: fileURL) {
             var data = try JSONEncoder().encode(status)
             data.append(0x0A)
             try data.write(to: statusURL, options: .atomic)

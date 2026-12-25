@@ -106,12 +106,12 @@ struct HakoReportFileContentView: View {
 }
 
 
-// `createReportZip(reportID:fileURL:cacheSubdirectory:includeConfig:includeLog:encrypt:)` is deliberately
+// `createReportZip(reportID:fileURL:cacheSubdirectory:includeConfig:includeLog:encrypt:reportType:)` is deliberately
 // **not** copied here. It is a module-scope free function, so renaming the file's *types* into the Hako
 // namespace did nothing to it, and upstream's `Tools/ReportShared.swift:108` declares the same signature
 // under the same live condition (`#if !os(tvOS)`), in the same target:
 //
-//     error: invalid redeclaration of 'createReportZip(reportID:fileURL:cacheSubdirectory:includeConfig:includeLog:encrypt:)'
+//     error: invalid redeclaration of 'createReportZip(reportID:fileURL:cacheSubdirectory:includeConfig:includeLog:encrypt:reportType:)'
 //
 // The three ported detail pages spell the bare name, which is what they should call - the zip has no
 // presentation in it. A copy here would be dead as well as duplicate.

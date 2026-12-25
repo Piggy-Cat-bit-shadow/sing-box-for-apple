@@ -43,7 +43,7 @@ public struct CrashReportDetailView: View {
                 let zipURL = try await createReportZip(
                     reportID: report.id, fileURL: report.fileURL,
                     cacheSubdirectory: ReportType.crash.directoryName, includeConfig: includeConfig, includeLog: includeLog,
-                    encrypt: useAgeEncryption
+                    encrypt: useAgeEncryption, reportType: .crash
                 )
                 exportDocument = ReportZipDocument(url: zipURL)
                 showExporter = true
@@ -57,7 +57,7 @@ public struct CrashReportDetailView: View {
                 let zipURL = try await createReportZip(
                     reportID: report.id, fileURL: report.fileURL,
                     cacheSubdirectory: ReportType.crash.directoryName, includeConfig: includeConfig, includeLog: includeLog,
-                    encrypt: useAgeEncryption
+                    encrypt: useAgeEncryption, reportType: .crash
                 )
                 #if os(iOS)
                     presentShareSheet(zipURL)

@@ -43,7 +43,7 @@ public struct OOMReportDetailView: View {
                 let zipURL = try await createReportZip(
                     reportID: report.id, fileURL: report.fileURL,
                     cacheSubdirectory: ReportType.oom.directoryName, includeConfig: includeConfig, includeLog: includeLog,
-                    encrypt: useAgeEncryption
+                    encrypt: useAgeEncryption, reportType: .oom
                 )
                 exportDocument = ReportZipDocument(url: zipURL)
                 showExporter = true
@@ -57,7 +57,7 @@ public struct OOMReportDetailView: View {
                 let zipURL = try await createReportZip(
                     reportID: report.id, fileURL: report.fileURL,
                     cacheSubdirectory: ReportType.oom.directoryName, includeConfig: includeConfig, includeLog: includeLog,
-                    encrypt: useAgeEncryption
+                    encrypt: useAgeEncryption, reportType: .oom
                 )
                 #if os(iOS)
                     presentShareSheet(zipURL)

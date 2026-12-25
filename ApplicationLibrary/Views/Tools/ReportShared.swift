@@ -88,8 +88,15 @@ struct ReportFileContentView: View {
 
 #if !os(tvOS)
     @MainActor
-    func createReportZip(reportID: String, fileURL: URL, cacheSubdirectory: String, includeConfig: Bool, includeLog: Bool, encrypt: Bool) async throws -> URL {
-        try await BlockingIO.run {
+    func createReportZip(reportID: String, fileURL: URL, cacheSubdirectory: String, includeConfig: Bool, includeLog: Bool, encrypt: Bool, reportType: ReportType) async throws -> URL {
+        let includePowerReportStatus: Bool
+        switch reportType {
+        case .power:
+            includePowerReportStatus = true
+        case .oom, .crash:
+            includePowerReportStatus = false
+        }
+        return try await BlockingIO.run {
             let tempDir = FilePath.cacheDirectory.appendingPathComponent(cacheSubdirectory, isDirectory: true)
             try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
             let tempURL = tempDir.appendingPathComponent(encrypt ? "\(reportID).zip.age" : "\(reportID).zip")
@@ -99,7 +106,8 @@ struct ReportFileContentView: View {
                 fileURL: fileURL,
                 cacheSubdirectory: cacheSubdirectory,
                 includeConfig: includeConfig,
-                includeLog: includeLog
+                includeLog: includeLog,
+                includePowerReportStatus: includePowerReportStatus
             )
             defer { try? FileManager.default.removeItem(at: strippedURL) }
             try createZipArchive(strippedURL.path, tempURL.path, encrypt)

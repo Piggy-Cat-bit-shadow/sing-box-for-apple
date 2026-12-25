@@ -43,7 +43,7 @@ public struct PowerReportDetailView: View {
                 let zipURL = try await createReportZip(
                     reportID: report.id, fileURL: report.fileURL,
                     cacheSubdirectory: ReportType.power.directoryName, includeConfig: includeConfig, includeLog: includeLog,
-                    encrypt: useAgeEncryption
+                    encrypt: useAgeEncryption, reportType: .power
                 )
                 exportDocument = ReportZipDocument(url: zipURL)
                 showExporter = true
@@ -57,7 +57,7 @@ public struct PowerReportDetailView: View {
                 let zipURL = try await createReportZip(
                     reportID: report.id, fileURL: report.fileURL,
                     cacheSubdirectory: ReportType.power.directoryName, includeConfig: includeConfig, includeLog: includeLog,
-                    encrypt: useAgeEncryption
+                    encrypt: useAgeEncryption, reportType: .power
                 )
                 #if os(iOS)
                     presentShareSheet(zipURL)
