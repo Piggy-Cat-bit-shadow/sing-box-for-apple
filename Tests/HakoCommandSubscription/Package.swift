@@ -1,7 +1,7 @@
 // swift-tools-version:5.7
 import PackageDescription
 
-// The command client's subscription-recovery policy's tests.
+// The command client's subscription lifecycle and recovery policy tests.
 //
 // Why this package exists: after a trip through the background, the app's status subscription can
 // be dead while the client still believes it is connected. The foreground path cannot see that - it
@@ -14,6 +14,10 @@ import PackageDescription
 // `Sources/Policy/CommandSubscriptionRecovery.swift` is a **symlink** to
 // `Library/Network/CommandSubscriptionRecovery.swift` (placed by `scripts/link-test-sources.sh`),
 // so this tests the file that ships rather than a copy.
+//
+// The cadence and demand-lease decisions are in the same Foundation-only file and are driven
+// directly here: ordinary foreground is 3s, a live traffic view selects 1s, and parked or
+// explicitly torn-down clients have no connection.
 //
 // What is deliberately not here:
 //
