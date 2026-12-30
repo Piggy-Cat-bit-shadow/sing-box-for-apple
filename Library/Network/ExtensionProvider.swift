@@ -400,11 +400,15 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             // touched. On-Demand launches normally have nil options and cannot pass a protected
             // or fused record. A token is accepted only from THIS explicit start call and is
             // consumed atomically from the durable App-Group record.
-            let memoryFuseAuthorization = try memoryFuseProtection.authorizeExtensionStart(explicitOptions: startOptions)
-            let memoryFuseProtectionID: String
-            switch memoryFuseAuthorization {
-            case let .armedFreshSession(session), let .recoveredByManualToken(session, _):
-                memoryFuseProtectionID = session
+            let memoryFuseProtectionID: String?
+            if MemoryFusePolicy.consumerIntegrationEnabled {
+                let memoryFuseAuthorization = try memoryFuseProtection.authorizeExtensionStart(explicitOptions: startOptions)
+                switch memoryFuseAuthorization {
+                case let .armedFreshSession(session), let .recoveredByManualToken(session, _):
+                    memoryFuseProtectionID = session
+                }
+            } else {
+                memoryFuseProtectionID = nil
             }
         #endif
         // A new tunnel session, even when the platform reuses this provider instance.
@@ -416,7 +420,9 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         let failureSession = tunnelFailureGate.beginSession()
         #if os(iOS)
             let memoryFuseSession = memoryFuseGate.beginSession()
-            memoryFuseGate.setProtectionSessionID(memoryFuseProtectionID, session: memoryFuseSession)
+            if let memoryFuseProtectionID {
+                memoryFuseGate.setProtectionSessionID(memoryFuseProtectionID, session: memoryFuseSession)
+            }
         #endif
         debugForcePacketFlowFallback = false
         stopPacketFlowBridge()
@@ -1506,6 +1512,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         /// invokes it through `MemoryFuseReporter`; it never string-matches TUN failures or waits
         /// for an apply. Durable protection is marked before the one fixed error is delivered.
         private func handleMemoryFuseReport(session: UInt64, generation: Int64, footprintBytes: UInt64) {
+            guard MemoryFusePolicy.consumerIntegrationEnabled else { return }
             let decision = memoryFuseGate.decide(session: session, generation: generation, footprintBytes: footprintBytes)
             guard decision == .terminal else { return }
             if let memoryFuseSessionID = memoryFuseGate.currentProtectionSessionID() {

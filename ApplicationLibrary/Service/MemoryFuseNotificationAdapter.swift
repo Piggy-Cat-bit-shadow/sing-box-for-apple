@@ -1,0 +1,95 @@
+#if os(iOS)
+    import Foundation
+    import UIKit
+    import UserNotifications
+
+    /// iOS adapter for the staged memory-fuse App policy. It is intentionally not a singleton and
+    /// is not installed as the App delegate until the notification UI integration lands.
+    @MainActor
+    public final class MemoryFuseNotificationAdapter: NSObject, UNUserNotificationCenterDelegate {
+        private let center: UNUserNotificationCenter
+        public private(set) var policy = MemoryFuseNotificationPolicy()
+
+        public init(center: UNUserNotificationCenter = .current()) {
+            self.center = center
+            super.init()
+        }
+
+        public func updatePurposeAccepted(_ accepted: Bool) {
+            policy.purposeNoticeAccepted = accepted
+        }
+
+        public func refreshAuthorization() async {
+            let settings = await center.notificationSettings()
+            let status: MemoryFuseNotificationPermission
+            switch settings.authorizationStatus {
+            case .notDetermined: status = .notDetermined
+            case .denied: status = .denied
+            case .authorized: status = .authorized
+            case .provisional: status = .provisional
+            case .ephemeral: status = .ephemeral
+            @unknown default: status = .denied
+            }
+            policy.applyPermission(status)
+            policy.applySettings(MemoryFuseNotificationSettings(
+                alertsEnabled: settings.alertSetting == .enabled,
+                soundsEnabled: settings.soundSetting == .enabled,
+                notificationCenterEnabled: settings.notificationCenterSetting == .enabled
+            ))
+        }
+
+        /// Only an explicit user enable action with accepted purpose reaches Apple's prompt.
+        /// Existing denied/authorized/provisional/ephemeral states are never silently re-prompted.
+        @discardableResult
+        public func userSetEnabled(_ enabled: Bool) async -> Bool {
+            let shouldRequest = policy.userSetEnabled(enabled)
+            guard shouldRequest else { return false }
+            do {
+                _ = try await center.requestAuthorization(options: [.alert, .sound])
+            } catch {
+                NSLog("[JiejieBox] memory-fuse notification authorization request failed: \(error.localizedDescription)")
+            }
+            await refreshAuthorization()
+            return true
+        }
+
+        public func openSystemSettingsURL() -> URL? {
+            guard policy.shouldOfferSystemSettings else { return nil }
+            if #available(iOS 16.0, *) {
+                return URL(string: UIApplicationOpenNotificationSettingsURLString)
+            }
+            return URL(string: UIApplication.openSettingsURLString)
+        }
+
+        public func foregroundOptions() -> UNNotificationPresentationOptions {
+            let wanted = policy.presentationOptions
+            var options: UNNotificationPresentationOptions = []
+            if wanted.banner { options.insert(.banner) }
+            if wanted.list { options.insert(.list) }
+            if wanted.sound { options.insert(.sound) }
+            return options
+        }
+
+        /// Notification delivery is optional. Denial never suppresses the coordinator's
+        /// appMessage; callers always publish that in-App fault state independently.
+        public func deliver(_ notice: MemoryFuseFaultNotice) async {
+            guard policy.canDeliverSystemNotice else { return }
+            let content = UNMutableNotificationContent()
+            content.title = notice.title
+            content.body = notice.appMessage
+            content.sound = policy.presentationOptions.sound ? .default : nil
+            content.userInfo = ["memoryFuseEventID": notice.eventID]
+            let request = UNNotificationRequest(identifier: "memory-fuse-\(notice.eventID)", content: content, trigger: nil)
+            do {
+                try await center.add(request)
+            } catch {
+                // The in-App notice and manual recovery path remain available.
+                NSLog("[JiejieBox] memory-fuse notification delivery failed: \(error.localizedDescription)")
+            }
+        }
+
+        public func userNotificationCenter(_: UNUserNotificationCenter, willPresent _: UNNotification) async -> UNNotificationPresentationOptions {
+            foregroundOptions()
+        }
+    }
+#endif
