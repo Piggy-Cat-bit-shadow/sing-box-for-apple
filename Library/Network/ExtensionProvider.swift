@@ -548,9 +548,15 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             Self.neighborResolverProcessSearchMode
         )
         #if os(iOS)
-            let memoryReporter = MemoryFuseReporter(session: memoryFuseSession) { [weak self] session, generation, footprintBytes in
-                self?.handleMemoryFuseReport(session: session, generation: generation, footprintBytes: footprintBytes)
-            }
+            let memoryReporter = MemoryFuseReporter(
+                session: memoryFuseSession,
+                bindSink: { [weak self] session, generation in
+                    self?.handleMemoryFuseBinding(session: session, generation: generation)
+                },
+                sink: { [weak self] session, generation, footprintBytes in
+                    self?.handleMemoryFuseReport(session: session, generation: generation, footprintBytes: footprintBytes)
+                }
+            )
             memoryFuseReporter = memoryReporter
         #endif
         #if DEBUG
@@ -1091,6 +1097,10 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                               requestID: String = "",
                               attemptStopToken: UInt64? = nil) async throws -> ApplyOutcomeDocument?
     {
+        #if os(iOS)
+            // No reload, settings reapply or rebuilt-generation path may continue after a fuse won.
+            try abortIfMemoryFuseTerminal()
+        #endif
         guard let configContent = tunnelOptions?["configContent"] as? String else {
             throw ExtensionStartupError("(packet-tunnel) error: missing configContent in tunnel options")
         }
@@ -1188,6 +1198,12 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             }
         }
         defer { closeFailureApplyWindow() }
+        #if os(iOS)
+            // The replacement latch refuses once a fuse has won. Check it with the TUN apply
+            // window's defer already installed: a fuse racing with the latch must not let this
+            // apply reach the core or leave that unrelated window open on the thrown error.
+            try abortIfMemoryFuseTerminal()
+        #endif
         do {
             try withServiceLifecycleLock {
                 generation = bumpServiceGeneration()
@@ -1207,7 +1223,17 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                     )
                 }
                 document = ApplyOutcomeDocument.decode(report)
+                #if os(iOS)
+                    // Fuse may win while apply is executing. Do not adopt/report success or enter a
+                    // later restart/poll path; the handler has already requested terminal cancellation.
+                    try abortIfMemoryFuseTerminal()
+                #endif
             }
+        } catch let terminalError as NSError
+            where terminalError.domain == MemoryFusePolicy.errorDomain && terminalError.code == MemoryFusePolicy.errorCode
+        {
+            // Preserve the fixed fuse error identity through the generic apply wrapper.
+            throw terminalError
         } catch {
             throw ExtensionStartupError("(packet-tunnel) error: start service: \(error.localizedDescription)")
         }
@@ -1247,12 +1273,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // the next number and resets the rule. Comparing the number also covers the case the
         // status enum does not spell out, without re-arming on every successful apply.
         let coreGeneration = commandServer.currentTunnelGeneration()
-        #if os(iOS)
-            if let memoryFuseReporter {
-                memoryFuseGate.adoptGeneration(session: memoryFuseReporter.session, generation: coreGeneration)
-            }
-        #endif
         let reloadReplacedTheTun = tunnelFailureGate.currentCoreGeneration() != coreGeneration
+        #if os(iOS)
+            // No TUN-failure takeover, rebuild success or final commit after the fuse has won.
+            try abortIfMemoryFuseTerminal()
+        #endif
         if reloadReplacedTheTun, generation == currentServiceGeneration() {
             if tunnelFailureGate.beginServiceRestart(ifStopTokenIs: stopToken, coreGeneration: coreGeneration) == nil {
                 writeMessage("(packet-tunnel) a stop was requested before this start could re-arm the failure takeover; reports stay silent for this attempt", level: .debug)
@@ -1264,6 +1289,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // judged against the number that is actually running.
         closeFailureApplyWindow()
         #if os(iOS)
+            try abortIfMemoryFuseTerminal()
             // A tunnel that started but never asked the system to route through it is connected and
             // carries nothing, and nothing reports it: the NE session stays up, the start call
             // returned without error, and the app has no shared container from which to read this
@@ -1285,6 +1311,9 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                     )
                 }
             }
+            // The takeover wait yields for up to three seconds. A fuse accepted during it still
+            // preempts appliedPlatformSettings publication and the successful return.
+            try abortIfMemoryFuseTerminal()
         #endif
         #if os(macOS)
             if !Variant.useSystemExtension, commandServer.needWIFIState() {
@@ -1508,26 +1537,47 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     }
 
     #if os(iOS)
-        /// Independent optional memory-fuse terminal path. The future generated binding adapter
-        /// invokes it through `MemoryFuseReporter`; it never string-matches TUN failures or waits
-        /// for an apply. Durable protection is marked before the one fixed error is delivered.
+        private func abortIfMemoryFuseTerminal() throws {
+            guard MemoryFusePolicy.consumerIntegrationEnabled, let memoryFuseReporter,
+                  memoryFuseGate.isFused(session: memoryFuseReporter.session)
+            else { return }
+            throw MemoryFusePolicy.terminalError()
+        }
+
+        /// Unified generation contract with r227: the bridge calls this through the generated
+        /// BindIOSMemoryFuseGeneration callback with the single generation snapshotted by the Go
+        /// wrapper before new OOM Service sampling. Zero unbinds during replacement. Swift never
+        /// compares this with the separate TUN-failure currentTunnelGeneration counter and never
+        /// learns an expected number from the first report.
+        private func handleMemoryFuseBinding(session: UInt64, generation: Int64) {
+            guard MemoryFusePolicy.consumerIntegrationEnabled else { return }
+            _ = memoryFuseGate.bindExpectedGeneration(session: session, generation: generation)
+        }
+
+        /// Independent optional memory-fuse terminal path. Established-tunnel cancellation is
+        /// issued before any filesystem persistence. Protection was armed at start, so a process
+        /// exit before metadata write completes remains fail-closed to manual recovery.
         private func handleMemoryFuseReport(session: UInt64, generation: Int64, footprintBytes: UInt64) {
             guard MemoryFusePolicy.consumerIntegrationEnabled else { return }
             let decision = memoryFuseGate.decide(session: session, generation: generation, footprintBytes: footprintBytes)
             guard decision == .terminal else { return }
-            if let memoryFuseSessionID = memoryFuseGate.currentProtectionSessionID() {
+            // Capture both decisions before delivering the terminal error. Teardown may run on
+            // another execution context while cancel is in flight and clear the in-memory session
+            // ID; the already-armed durable record still must receive this fuse metadata.
+            let cancelEstablishedTunnel = memoryFuseGate.shouldCancelTunnelOnTerminal(session: session)
+            let protectionSessionID = memoryFuseGate.currentProtectionSessionID()
+            let error = MemoryFusePolicy.terminalError()
+            if cancelEstablishedTunnel {
+                cancelTunnelWithError(error)
+            }
+            // Silence the unrelated TUN path and prevent late start-success publication.
+            _ = tunnelFailureGate.beginStop()
+            if let memoryFuseSessionID = protectionSessionID {
                 memoryFuseProtection.recordTerminalFuse(
                     sessionID: memoryFuseSessionID,
                     generation: generation,
                     footprintBytes: footprintBytes
                 )
-            }
-            // Silence the unrelated TUN path and prevent late start-success publication.
-            _ = tunnelFailureGate.beginStop()
-            let error = MemoryFusePolicy.terminalError()
-            let cancelEstablishedTunnel = memoryFuseGate.shouldCancelTunnelOnTerminal(session: session)
-            if cancelEstablishedTunnel {
-                cancelTunnelWithError(error)
             }
         }
     #endif

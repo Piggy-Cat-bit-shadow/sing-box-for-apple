@@ -270,17 +270,42 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
 /// `reportMemoryFuse(generation, footprintBytes)` on an object of this type; it is deliberately
 /// distinct from the TUN failure reporter and never uses a string reason.
 public final class MemoryFuseReporter: @unchecked Sendable {
-    public typealias Sink = (_ session: UInt64, _ generation: Int64, _ footprintBytes: UInt64) -> Void
-    private let sink: Sink
+    public typealias BindSink = (_ session: UInt64, _ generation: Int64) -> Void
+    public typealias ReportSink = (_ session: UInt64, _ generation: Int64, _ footprintBytes: UInt64) -> Void
+    private let bindSink: BindSink
+    private let sink: ReportSink
     public let session: UInt64
 
-    public init(session: UInt64, sink: @escaping Sink) {
+    public init(session: UInt64, bindSink: @escaping BindSink, sink: @escaping ReportSink) {
         self.session = session
+        self.bindSink = bindSink
         self.sink = sink
+    }
+
+    /// Unified Swift/Go contract: before the new Go Service samples, the bridge must bind the
+    /// single published tunnel generation that the Go wrapper snapshotted. Zero unbinds while a
+    /// replacement is being prepared. This is a distinct lifecycle callback, not Report data.
+    public func bindIOSMemoryFuseGeneration(_ generation: Int64) {
+        bindSink(session, generation)
+    }
+
+    /// Alias matching the Go interface spelling for bridge authors.
+    public func BindIOSMemoryFuseGeneration(_ generation: Int64) {
+        bindIOSMemoryFuseGeneration(generation)
     }
 
     /// Fixed numeric callback. It performs no logging, snapshot, allocation beyond the closure
     /// call, or notification authorization; the provider gate below owns the one terminal call.
+    public func reportIOSMemoryFuse(_ generation: Int64, _ footprintBytes: Int64) {
+        sink(session, generation, footprintBytes > 0 ? UInt64(footprintBytes) : 0)
+    }
+
+    /// Alias matching the Go interface spelling for bridge authors.
+    public func ReportIOSMemoryFuse(_ generation: Int64, _ footprintBytes: Int64) {
+        reportIOSMemoryFuse(generation, footprintBytes)
+    }
+
+    /// Legacy explicit UInt64 alias retained for the pure test harness and staged callers.
     public func reportMemoryFuse(_ generation: Int64, _ footprintBytes: UInt64) {
         sink(session, generation, footprintBytes)
     }
@@ -294,6 +319,7 @@ public final class MemoryFuseTerminalGate: @unchecked Sendable {
         case terminal
         case dropStaleSession
         case dropStaleGeneration
+        case dropUnboundGeneration
         case dropStopping
         case dropDuplicate
         case dropInvalidFootprint
@@ -337,17 +363,38 @@ public final class MemoryFuseTerminalGate: @unchecked Sendable {
     }
 
     /// A replacement begins before the Go service publishes the next generation. The old number
-    /// is invalid immediately; the first new report may adopt its generation without waiting for apply.
-    public func beginGenerationReplacement(session expected: UInt64) {
+    /// is invalid immediately. Reports stay rejected until Go explicitly binds the new expected
+    /// number; a report never teaches this gate which generation is fresh.
+    @discardableResult
+    public func beginGenerationReplacement(session expected: UInt64) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard expected == session, !stopping, !fused else { return }
+        guard expected == session, !stopping, !fused else { return false }
         generation = nil
+        return true
     }
 
-    public func adoptGeneration(session expected: UInt64, generation newGeneration: Int64) {
+    /// Called by the generated bridge's BindIOSMemoryFuseGeneration callback before sampling.
+    /// Zero is the explicit unbind/arming-in-progress sentinel.
+    @discardableResult
+    public func bindExpectedGeneration(session expected: UInt64, generation newGeneration: Int64) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard expected == session, !stopping, !fused else { return }
+        guard expected == session, !stopping else { return false }
+        if newGeneration <= 0 {
+            generation = nil
+            return true
+        }
+        guard !fused else { return false }
         generation = newGeneration
+        return true
+    }
+
+    public func invalidateGeneration(session expected: UInt64) {
+        _ = bindExpectedGeneration(session: expected, generation: 0)
+    }
+
+    public func isFused(session expected: UInt64) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return expected == session && fused
     }
 
     /// Stop always wins over a report. A stopped session cannot become terminal through this gate.
@@ -365,15 +412,10 @@ public final class MemoryFuseTerminalGate: @unchecked Sendable {
         if stopping { return .dropStopping }
         if fused { return .dropDuplicate }
         if footprintBytes == 0 { return .dropInvalidFootprint }
-        if let generation, generation != reportedGeneration { return .dropStaleGeneration }
-        if generation == nil { generation = reportedGeneration }
+        guard let generation else { return .dropUnboundGeneration }
+        if generation != reportedGeneration { return .dropStaleGeneration }
         fused = true
         return .terminal
-    }
-
-    public func canCommitSuccessfulStart(session expected: UInt64) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return expected == session && !stopping && !fused
     }
 
     /// Marks the start as established before its success is returned. If a fuse already won,
