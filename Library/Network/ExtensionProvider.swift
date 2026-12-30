@@ -302,21 +302,6 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         return scrubbed
     }
 
-    /// Older builds encoded every explicit option, including the one-time recovery token. Scrub
-    /// that key (and legacy Debug keys) before this start can fail, independently of whether an
-    /// explicit configuration bypasses loading the persisted snapshot.
-    private func scrubPersistedStartOptionsTransientKeys() throws {
-        guard let startOptionsURL, FileManager.default.fileExists(atPath: startOptionsURL.path) else {
-            return
-        }
-        let data = try Data(contentsOf: startOptionsURL)
-        let decoded = try ExtensionStartOptions.decode(data)
-        let scrubbed = ExtensionStartOptions.withoutDebugOptions(decoded)
-        if scrubbed.count != decoded.count {
-            try persistStartOptions(scrubbed)
-        }
-    }
-
     private func resolveStartOptions(_ startOptions: [String: NSObject]?) async throws -> [String: NSObject] {
         if let startOptions, startOptions["configContent"] as? String != nil {
             return ExtensionStartOptions.resolve(explicit: startOptions, persisted: nil)
@@ -479,7 +464,17 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         #endif
 
         startOptionsURL = URL(fileURLWithPath: basePath).appendingPathComponent(ExtensionStartOptions.snapshotFileName)
-        try scrubPersistedStartOptionsTransientKeys()
+        #if os(iOS)
+            // Legacy recovery-key cleanup is optional and only on the enabled iOS NE path. The
+            // flag-false/non-iOS ordinary start must not read an old snapshot here: a corrupt
+            // legacy file cannot block a valid explicit configuration.
+            if let startOptionsURL {
+                try ExtensionStartOptions.scrubPersistedSnapshotIfEnabled(
+                    at: startOptionsURL,
+                    enabled: MemoryFusePolicy.consumerIntegrationEnabled
+                )
+            }
+        #endif
 
         #if os(macOS)
             if Variant.useSystemExtension {

@@ -17,7 +17,7 @@ public enum MemoryFusePolicy {
     public static let consumerIntegrationEnabled = false
     public static let errorDomain = "JiejieBox.MemoryFuse"
     public static let errorCode = 1
-    public static let recoveryOptionKey = "memoryFuseRecoveryToken"
+    public static let recoveryOptionKey = MemoryFuseOptionContract.recoveryOptionKey
     public static let recordFileName = "memory_fuse_protection.json"
     public static let lockFileName = "memory_fuse_protection.lock"
     public static let recoveryTokenLifetime: TimeInterval = 5 * 60

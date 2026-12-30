@@ -17,7 +17,7 @@ enum ExtensionStartOptions {
 
     /// Never inherited, reloaded, encoded or persisted. The recovery token is accepted only from
     /// THIS start call by the extension's start gate, consumed there, and scrubbed everywhere else.
-    static let transientOnlyKeys = debugOnlyKeys.union([MemoryFusePolicy.recoveryOptionKey])
+    static let transientOnlyKeys = debugOnlyKeys.union([MemoryFuseOptionContract.recoveryOptionKey])
 
     /// The two Debug acceptance values carried by one start-options dictionary.
     struct DebugOptions: Equatable {
@@ -90,5 +90,24 @@ enum ExtensionStartOptions {
             filtered.removeValue(forKey: key)
         }
         return filtered
+    }
+
+    /// Optional legacy-snapshot cleanup. The provider calls this only on the enabled iOS NE path.
+    /// With the consumer switch false (or on any other platform) it returns before touching the
+    /// file, so an old corrupt snapshot cannot block a valid explicit-configuration start.
+    /// When enabled, only a specifically absent file is ignored; other read/decode/write failures
+    /// still throw. New snapshots are already sanitized by `encode`.
+    static func scrubPersistedSnapshotIfEnabled(at url: URL, enabled: Bool) throws {
+        guard enabled else { return }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+            return
+        }
+        let decoded = try decode(data)
+        let scrubbed = withoutDebugOptions(decoded)
+        guard scrubbed.count != decoded.count else { return }
+        try encode(scrubbed).write(to: url, options: .atomic)
     }
 }

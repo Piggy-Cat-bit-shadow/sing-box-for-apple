@@ -142,4 +142,61 @@ final class ExtensionStartOptionsTests: XCTestCase {
         XCTAssertEqual(ExtensionStartOptions.debugOptions(in: stored).forcePacketFlowFallback, false)
         XCTAssertEqual(ExtensionStartOptions.debugOptions(in: stored).injectTunnelFailureAfterSeconds, 0)
     }
+
+    // MARK: - Staged memory-fuse recovery option contract
+
+    func testRecoveryKeyIsAStandalonePureFoundationContract() {
+        XCTAssertEqual(MemoryFuseOptionContract.recoveryOptionKey, "memoryFuseRecoveryToken")
+        XCTAssertTrue(ExtensionStartOptions.transientOnlyKeys.contains(MemoryFuseOptionContract.recoveryOptionKey))
+        let explicit: [String: NSObject] = [
+            "configContent": "candidate" as NSString,
+            "memoryFuseRecoveryToken": "secret" as NSString,
+        ]
+        let effective = ExtensionStartOptions.resolve(explicit: explicit, persisted: nil)
+        XCTAssertNil(effective["memoryFuseRecoveryToken"])
+        XCTAssertEqual(effective["configContent"] as? String, "candidate")
+    }
+
+    /// The provider calls optional legacy cleanup only on the enabled iOS path. With the switch
+    /// false, a corrupt old snapshot must not be read or block a valid explicit configuration.
+    func testDisabledOptionalScrubDoesNotReadCorruptSnapshotOrBlockExplicitConfig() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("r262-policy-disabled-scrub-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let snapshot = directory.appendingPathComponent("start_options.plist")
+        let corrupt = Data("not a property list".utf8)
+        try corrupt.write(to: snapshot)
+
+        XCTAssertNoThrow(try ExtensionStartOptions.scrubPersistedSnapshotIfEnabled(at: snapshot, enabled: false))
+        let explicit: [String: NSObject] = ["configContent": "valid explicit configuration" as NSString]
+        let effective = ExtensionStartOptions.resolve(explicit: explicit, persisted: nil)
+        XCTAssertEqual(effective["configContent"] as? String, "valid explicit configuration")
+        XCTAssertEqual(try Data(contentsOf: snapshot), corrupt, "disabled path must not touch the old snapshot")
+    }
+
+    /// Enabled cleanup tolerates a genuinely absent snapshot, but still removes a legacy persisted
+    /// recovery key when the file exists.
+    func testEnabledOptionalScrubToleratesAbsenceAndSanitizesLegacySnapshot() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("r262-policy-enabled-scrub-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let absent = directory.appendingPathComponent("absent.plist")
+        XCTAssertNoThrow(try ExtensionStartOptions.scrubPersistedSnapshotIfEnabled(at: absent, enabled: true))
+
+        let snapshot = directory.appendingPathComponent("legacy.plist")
+        let legacy: [String: NSObject] = [
+            "configContent": "old configuration" as NSString,
+            "memoryFuseRecoveryToken": "old-secret-token" as NSString,
+            "systemProxyEnabled": NSNumber(value: true),
+        ]
+        let legacyData = try PropertyListSerialization.data(fromPropertyList: legacy, format: .binary, options: 0)
+        try legacyData.write(to: snapshot)
+        try ExtensionStartOptions.scrubPersistedSnapshotIfEnabled(at: snapshot, enabled: true)
+        let sanitized = try ExtensionStartOptions.decode(try Data(contentsOf: snapshot))
+        XCTAssertNil(sanitized["memoryFuseRecoveryToken"])
+        XCTAssertEqual(sanitized["configContent"] as? String, "old configuration")
+        XCTAssertEqual((sanitized["systemProxyEnabled"] as? NSNumber)?.boolValue, true)
+    }
 }
