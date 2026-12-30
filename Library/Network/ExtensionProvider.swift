@@ -558,6 +558,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 }
             )
             memoryFuseReporter = memoryReporter
+            // REV5 requires both bind and report on the one generated host protocol. Registration
+            // stays off with the consumer switch so no new Go sampling path is armed in staging.
+            if MemoryFusePolicy.consumerIntegrationEnabled {
+                commandServer?.setIOSMemoryFuseReporter(memoryReporter)
+            }
         #endif
         #if DEBUG
             // Device acceptance: there is no product way to make the core fail a TUN on demand, so
@@ -2065,3 +2070,10 @@ private final class TunFailureReporter: TunFailureGenerationReporter, @unchecked
         )
     }
 }
+
+#if os(iOS)
+    /// REV5 libbox `IOSMemoryFuseReporter` generated protocol has the lowercase requirements
+    /// `bindIOSMemoryFuseGeneration(_:)` and `reportIOSMemoryFuse(_:_:)`. The class provides both
+    /// with the exact Int64/UInt64 boundary; registration remains gated by the consumer switch.
+    extension MemoryFuseReporter: IOSMemoryFuseReporter {}
+#endif

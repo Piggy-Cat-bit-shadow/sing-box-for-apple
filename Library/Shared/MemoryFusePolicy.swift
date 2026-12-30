@@ -266,9 +266,11 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
     }
 }
 
-/// Optional platform-side reporter contract. The generated FFI adapter can call
-/// `reportMemoryFuse(generation, footprintBytes)` on an object of this type; it is deliberately
-/// distinct from the TUN failure reporter and never uses a string reason.
+/// Optional platform-side reporter contract matching libbox `IOSMemoryFuseReporter` REV5.
+/// Gomobile's generated lowercase witnesses are `bindIOSMemoryFuseGeneration(_:)` (zero unbinds)
+/// and `reportIOSMemoryFuse(_:_:)`. It is deliberately distinct from the TUN-failure reporter and
+/// never uses a string reason. Only the generated conformance in ExtensionProvider exposes it to
+/// libbox; the pure host harness uses a same-shape mock protocol.
 public final class MemoryFuseReporter: @unchecked Sendable {
     public typealias BindSink = (_ session: UInt64, _ generation: Int64) -> Void
     public typealias ReportSink = (_ session: UInt64, _ generation: Int64, _ footprintBytes: UInt64) -> Void
@@ -289,25 +291,10 @@ public final class MemoryFuseReporter: @unchecked Sendable {
         bindSink(session, generation)
     }
 
-    /// Alias matching the Go interface spelling for bridge authors.
-    public func BindIOSMemoryFuseGeneration(_ generation: Int64) {
-        bindIOSMemoryFuseGeneration(generation)
-    }
-
     /// Fixed numeric callback. It performs no logging, snapshot, allocation beyond the closure
     /// call, or notification authorization; the provider gate below owns the one terminal call.
     public func reportIOSMemoryFuse(_ generation: Int64, _ footprintBytes: Int64) {
         sink(session, generation, footprintBytes > 0 ? UInt64(footprintBytes) : 0)
-    }
-
-    /// Alias matching the Go interface spelling for bridge authors.
-    public func ReportIOSMemoryFuse(_ generation: Int64, _ footprintBytes: Int64) {
-        reportIOSMemoryFuse(generation, footprintBytes)
-    }
-
-    /// Legacy explicit UInt64 alias retained for the pure test harness and staged callers.
-    public func reportMemoryFuse(_ generation: Int64, _ footprintBytes: UInt64) {
-        sink(session, generation, footprintBytes)
     }
 }
 
