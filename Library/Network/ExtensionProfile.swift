@@ -228,6 +228,18 @@ public class ExtensionProfile {
         try await connection.fetchLastDisconnectError()
     }
 
+    /// Callback form exposes the fixed error identity to the App reconciler without assuming an
+    /// async-import return shape. Available on the same OS versions as Apple's API.
+    @available(iOS 16.0, macOS 13.0, tvOS 17.0, *)
+    public func fetchLastDisconnectErrorObject() async -> NSError? {
+        guard let connection else { return nil }
+        return await withCheckedContinuation { continuation in
+            connection.fetchLastDisconnectError { error in
+                continuation.resume(returning: error as NSError?)
+            }
+        }
+    }
+
     public func start(memoryFuseRecoveryToken: String? = nil) async throws {
         if isMock {
             status = .connecting

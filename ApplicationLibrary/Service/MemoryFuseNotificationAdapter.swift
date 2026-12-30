@@ -19,6 +19,17 @@
             policy.purposeNoticeAccepted = accepted
         }
 
+        /// Restores a previously saved user choice without prompting. Permission/settings are
+        /// refreshed from Apple's state afterward; only the opt-in/purpose choice is remembered.
+        public func restoreUserChoice(enabled: Bool, purposeAccepted: Bool) {
+            policy = MemoryFuseNotificationPolicy(
+                userEnabled: enabled,
+                purposeNoticeAccepted: purposeAccepted,
+                permission: .notDetermined,
+                settings: policy.settings
+            )
+        }
+
         public func refreshAuthorization() async {
             let settings = await center.notificationSettings()
             let status: MemoryFuseNotificationPermission

@@ -179,6 +179,15 @@ public struct SettingView: View {
                 #if !os(tvOS)
                     remoteControlLink
                 #endif
+                #if os(iOS)
+                    if MemoryFusePolicy.consumerIntegrationEnabled {
+                        FormNavigationLink {
+                            MemoryFuseRecoveryView()
+                        } label: {
+                            Label("Memory Fuse Recovery", systemImage: "memorychip.fill")
+                        }
+                    }
+                #endif
                 #if JAILBREAK
                     FormNavigationLink {
                         JailbreakView()

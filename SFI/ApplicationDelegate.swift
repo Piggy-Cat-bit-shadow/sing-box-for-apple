@@ -39,6 +39,11 @@ class ApplicationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
             ),
         ])
         notificationCenter.delegate = self
+        // Staged memory-fuse App lifecycle: bootstrap is a no-op until the feature switch is
+        // enabled by a reviewed integration commit. Notification delegate remains self.
+        Task { @MainActor in
+            await MemoryFuseAppIntegration.shared.bootstrap()
+        }
         #if JAILBREAK
             // usernotificationsd only registers the live BulletinBoard data provider that gates
             // delivery once requestAuthorization runs from the host app; it never reaches that path
@@ -55,8 +60,17 @@ class ApplicationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
         return true
     }
 
-    func userNotificationCenter(_: UNUserNotificationCenter, willPresent _: UNNotification) async -> UNNotificationPresentationOptions {
-        .banner
+    func userNotificationCenter(_: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        if let memoryFuseOptions = await MemoryFuseAppIntegration.shared.foregroundOptions(for: notification) {
+            return memoryFuseOptions
+        }
+        return .banner
+    }
+
+    func applicationDidBecomeActive(_: UIApplication) {
+        Task { @MainActor in
+            await MemoryFuseAppIntegration.shared.reconcile(.foreground)
+        }
     }
 
     func userNotificationCenter(_: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
