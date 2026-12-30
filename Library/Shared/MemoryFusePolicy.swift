@@ -82,14 +82,21 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
     private let fileManager: FileManager
     private let localLock = NSLock()
     private let now: () -> UInt64
+    private let confirmedSharedContainer: Bool
 
     public init(directory: URL = FilePath.sharedDirectory,
                 fileManager: FileManager = .default,
-                now: @escaping () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) })
+                now: @escaping () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) },
+                confirmedSharedContainer: Bool? = nil)
     {
         self.directory = directory
         self.fileManager = fileManager
         self.now = now
+        let usesDefaultDirectory = directory.standardizedFileURL == FilePath.sharedDirectory.standardizedFileURL
+        // Only the default sharedDirectory can inherit the App Group confirmation. Any injected or
+        // fallback directory must explicitly be declared a safe fixture; otherwise it fails closed.
+        self.confirmedSharedContainer = confirmedSharedContainer
+            ?? (usesDefaultDirectory && FilePath.hasConfirmedSharedContainer)
     }
 
     private var fileURL: URL { directory.appendingPathComponent(MemoryFusePolicy.recordFileName) }
@@ -98,6 +105,7 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
     private func withLock<T>(_ body: () throws -> T) throws -> T {
         localLock.lock()
         defer { localLock.unlock() }
+        guard confirmedSharedContainer else { throw MemoryFuseStoreError.ioFailure }
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         #if canImport(Darwin)
             let fd = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
@@ -113,9 +121,16 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
         return try body()
     }
 
-    /// nil means no record has ever been written. Existing-but-unreadable is a hard failure.
+    /// nil means the shared directory was successfully enumerated and the record is truly absent.
+    /// Any listing/read/decoding failure is a hard failure, never a first-start allow.
     private func readRecord() throws -> MemoryFuseProtectionRecord? {
-        guard fileManager.fileExists(atPath: fileURL.path) else { return nil }
+        let names: [String]
+        do {
+            names = try fileManager.contentsOfDirectory(atPath: directory.path)
+        } catch {
+            throw MemoryFuseStoreError.ioFailure
+        }
+        guard names.contains(MemoryFusePolicy.recordFileName) else { return nil }
         do {
             let data = try Data(contentsOf: fileURL)
             let record = try JSONDecoder().decode(MemoryFuseProtectionRecord.self, from: data)
@@ -273,7 +288,7 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
 /// libbox; the pure host harness uses a same-shape mock protocol.
 public final class MemoryFuseReporter: @unchecked Sendable {
     public typealias BindSink = (_ session: UInt64, _ generation: Int64) -> Void
-    public typealias ReportSink = (_ session: UInt64, _ generation: Int64, _ footprintBytes: UInt64) -> Void
+    public typealias ReportSink = (_ session: UInt64, _ generation: Int64, _ footprintBytes: UInt64) -> Bool
     private let bindSink: BindSink
     private let sink: ReportSink
     public let session: UInt64
@@ -293,9 +308,30 @@ public final class MemoryFuseReporter: @unchecked Sendable {
 
     /// Fixed numeric callback. It performs no logging, snapshot, allocation beyond the closure
     /// call, or notification authorization; the provider gate below owns the one terminal call.
-    public func reportIOSMemoryFuse(_ generation: Int64, _ footprintBytes: Int64) {
+    /// REV6/r227 unified delivery: true acknowledges a terminal event accepted into the host gate;
+    /// false tells Go that a suspended/retained attempt must keep its one event pending and retry
+    /// only after the same published tunnel is rebound. Replacement/stop never retries it.
+    public func reportIOSMemoryFuse(_ generation: Int64, _ footprintBytes: Int64) -> Bool {
         sink(session, generation, footprintBytes > 0 ? UInt64(footprintBytes) : 0)
     }
+}
+
+/// Atomic stop-entry identity. The owner is the in-process gate session; the durable identity is
+/// the App-Group protection record ID. Late asynchronous cleanup must carry both.
+public struct MemoryFuseStopClaim: Equatable, Sendable {
+    public let session: UInt64
+    public let protectionSessionID: String?
+    public let fuseWon: Bool
+}
+
+/// Atomic terminal winner identity captured under the same lock as the fuse decision. The handler
+/// uses these values without rereading mutable gate/provider state after cancellation.
+public struct MemoryFuseTerminalClaim: Equatable, Sendable {
+    public let session: UInt64
+    public let protectionSessionID: String?
+    public let generation: Int64
+    public let footprintBytes: UInt64
+    public let cancelEstablishedTunnel: Bool
 }
 
 /// Independent immediate fuse gate. Unlike the TUN failure gate it never defers through apply:
@@ -339,16 +375,6 @@ public final class MemoryFuseTerminalGate: @unchecked Sendable {
         protectionSessionID = identifier
     }
 
-    public func currentProtectionSessionID() -> String? {
-        lock.lock(); defer { lock.unlock() }
-        return protectionSessionID
-    }
-
-    public func clearProtectionSessionID() {
-        lock.lock(); defer { lock.unlock() }
-        protectionSessionID = nil
-    }
-
     /// A replacement begins before the Go service publishes the next generation. The old number
     /// is invalid immediately. Reports stay rejected until Go explicitly binds the new expected
     /// number; a report never teaches this gate which generation is fresh.
@@ -384,11 +410,38 @@ public final class MemoryFuseTerminalGate: @unchecked Sendable {
         return expected == session && fused
     }
 
-    /// Stop always wins over a report. A stopped session cannot become terminal through this gate.
-    public func beginStop() {
+    /// Acknowledges a retry of the one event this exact terminal claim already accepted. It does
+    /// not emit again; it only lets Go consume its pending copy instead of retrying forever.
+    public func acknowledgesTerminal(session reportedSession: UInt64, generation reportedGeneration: Int64,
+                                     footprintBytes: UInt64) -> Bool
+    {
         lock.lock(); defer { lock.unlock() }
+        return reportedSession == session && fused && footprintBytes > 0
+            && generation == reportedGeneration
+    }
+
+    /// Atomically captures the owning gate session and durable protection ID at stop entry.
+    /// A stop from an old session cannot stop or clean up a newer session. `fuseWon` prevents a
+    /// later normal-stop confirmation from clearing protection that a terminal fuse already won.
+    @discardableResult
+    public func beginStop(session expected: UInt64) -> MemoryFuseStopClaim? {
+        lock.lock(); defer { lock.unlock() }
+        guard expected == session else { return nil }
         stopping = true
         startPublished = false
+        return MemoryFuseStopClaim(session: session, protectionSessionID: protectionSessionID, fuseWon: fused)
+    }
+
+    /// Identity-matched cleanup after asynchronous teardown. Old-session cleanup cannot clear the
+    /// new session's captured ID.
+    @discardableResult
+    public func finishStop(_ claim: MemoryFuseStopClaim) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard claim.session == session, claim.protectionSessionID == protectionSessionID else {
+            return false
+        }
+        protectionSessionID = nil
+        return true
     }
 
     public func decide(session reportedSession: UInt64, generation reportedGeneration: Int64,
@@ -396,13 +449,36 @@ public final class MemoryFuseTerminalGate: @unchecked Sendable {
     {
         lock.lock(); defer { lock.unlock() }
         guard reportedSession == session else { return .dropStaleSession }
-        if stopping { return .dropStopping }
         if fused { return .dropDuplicate }
+        if stopping { return .dropStopping }
         if footprintBytes == 0 { return .dropInvalidFootprint }
         guard let generation else { return .dropUnboundGeneration }
         if generation != reportedGeneration { return .dropStaleGeneration }
         fused = true
         return .terminal
+    }
+
+    /// The production terminal path. One locked operation validates the report and captures the
+    /// session, durable protection ID, generation, footprint and established-cancel decision.
+    /// Setting `stopping` makes the fuse win final: a later normal stop cannot clear protection.
+    public func claimTerminal(session reportedSession: UInt64, generation reportedGeneration: Int64,
+                              footprintBytes: UInt64) -> MemoryFuseTerminalClaim?
+    {
+        lock.lock(); defer { lock.unlock() }
+        guard reportedSession == session, !stopping, !fused, footprintBytes > 0,
+              let generation, generation == reportedGeneration
+        else { return nil }
+        let cancelEstablishedTunnel = startPublished
+        fused = true
+        stopping = true
+        startPublished = false
+        return MemoryFuseTerminalClaim(
+            session: reportedSession,
+            protectionSessionID: protectionSessionID,
+            generation: reportedGeneration,
+            footprintBytes: footprintBytes,
+            cancelEstablishedTunnel: cancelEstablishedTunnel
+        )
     }
 
     /// Marks the start as established before its success is returned. If a fuse already won,

@@ -96,6 +96,9 @@ public enum MemoryFuseReconcileTrigger: String, Sendable {
 
 public struct MemoryFuseFaultNotice: Equatable, Sendable {
     public let eventID: String
+    /// Durable protection session that produced this notice. A later confirmed connected session
+    /// clears it; the same session's stale system error cannot recreate it after a normal stop.
+    public let sessionID: String?
     public let title: String
     public let appMessage: String
     public let directTrafficWarning: String
@@ -114,13 +117,23 @@ public struct MemoryFuseAppReconciler {
                           protection: MemoryFuseProtectionRecord?,
                           lastDisconnectErrorDomain: String?,
                           lastDisconnectErrorCode: Int?,
-                          lastDisconnectErrorIsFresh: Bool) -> MemoryFuseFaultNotice?
+                          lastDisconnectErrorIsFresh: Bool,
+                          connectionKnown: Bool = true) -> MemoryFuseFaultNotice?
     {
         guard !userStopped, !tunnelIsActive else { return nil }
-        let fixedError = lastDisconnectErrorIsFresh
+        let recordMatchesErrorSession = protection?.manualRecoveryRequired == true
+            || (protection?.fuseSessionID != nil && protection?.fuseSessionID == protection?.sessionID)
+        // Apple exposes a last-disconnect error per connection, not per tunnel session. Only bind a
+        // memory-fuse error to the durable session that actually recorded that terminal event.
+        // A stale error from an older session cannot falsely label the new recovered session.
+        let fixedError = lastDisconnectErrorIsFresh && recordMatchesErrorSession
             && lastDisconnectErrorDomain == MemoryFusePolicy.errorDomain
             && lastDisconnectErrorCode == MemoryFusePolicy.errorCode
-        guard fixedError || (protection?.protectionActive == true) || (protection?.manualRecoveryRequired == true)
+        // Without the selected profile connection we cannot classify an unfused armed record as an
+        // abnormal end: the tunnel may be connected normally. Confirmed fuse/manual-fuse evidence
+        // remains presentable from the durable record alone.
+        let unconfirmedEnd = connectionKnown && protection?.protectionActive == true
+        guard fixedError || unconfirmedEnd || (protection?.manualRecoveryRequired == true)
         else { return nil }
         let confirmedFuse = fixedError || protection?.manualRecoveryRequired == true
         let eventID: String
@@ -144,6 +157,7 @@ public struct MemoryFuseAppReconciler {
         let warning = "The VPN is disconnected. Traffic may go directly to the internet until you reconnect."
         return MemoryFuseFaultNotice(
             eventID: eventID,
+            sessionID: protection?.sessionID,
             title: title,
             appMessage: detail + "\n\n" + warning,
             directTrafficWarning: warning,
@@ -240,32 +254,49 @@ public final class MemoryFuseAppCoordinator {
     }
 
     /// Reconciliation entry for cold launch, foreground activation and VPN status changes.
-    /// Returns a notice only once per event; system delivery is gated by notificationPolicy while
-    /// `notice`/the returned appMessage is always available for in-App fault UI even when denied.
+    /// `notice` is reconstructed from durable protection on every call, so a cold launch still
+    /// shows manual recovery even when the system-notification ledger already claimed the event.
+    /// The return value is non-nil only when a new system notification may be delivered; denial
+    /// never suppresses `notice`.
     public func reconcile(trigger: MemoryFuseReconcileTrigger, tunnelIsActive: Bool, userStopped: Bool,
+                          tunnelIsConnected: Bool = false,
                           lastDisconnectErrorDomain: String? = nil, lastDisconnectErrorCode: Int? = nil,
-                          lastDisconnectErrorIsFresh: Bool = false) -> MemoryFuseFaultNotice?
+                          lastDisconnectErrorIsFresh: Bool = false, connectionKnown: Bool = true) -> MemoryFuseFaultNotice?
     {
-        let protection = try? store.read()
-        let record = protection ?? nil
+        let record: MemoryFuseProtectionRecord?
+        do {
+            record = try store.read()
+        } catch {
+            // Unreadable protection is never evidence that recovery completed. Preserve any current
+            // in-App notice and emit no new system notification.
+            return nil
+        }
+        if tunnelIsConnected, let record, record.protectionActive, !record.manualRecoveryRequired {
+            lock.lock()
+            if let current = currentNotice, current.sessionID != record.sessionID {
+                // Only a recovered/new armed session that is actually connected clears the old
+                // manual-recovery banner. Accepting startVPNTunnel or reaching connecting is not enough.
+                currentNotice = nil
+            }
+            lock.unlock()
+        }
         guard let notice = reconciler.reconcile(
             trigger: trigger, tunnelIsActive: tunnelIsActive, userStopped: userStopped,
             protection: record, lastDisconnectErrorDomain: lastDisconnectErrorDomain,
-            lastDisconnectErrorCode: lastDisconnectErrorCode, lastDisconnectErrorIsFresh: lastDisconnectErrorIsFresh
+            lastDisconnectErrorCode: lastDisconnectErrorCode, lastDisconnectErrorIsFresh: lastDisconnectErrorIsFresh,
+            connectionKnown: connectionKnown
         ) else { return nil }
-        guard ledger.claim(notice.eventID) else { return nil }
         lock.lock(); currentNotice = notice; lock.unlock()
+        // Dedupe only the optional system notification. The durable in-App notice above remains.
+        guard ledger.claim(notice.eventID) else { return nil }
         return notice
     }
 
-    public func dismissNotice() { lock.lock(); currentNotice = nil; lock.unlock() }
-
-    /// Only the explicit in-App recovery button calls this. It prepares the token, invokes the
-    /// caller's explicit tunnel start (passing options into startVPNTunnel), and only clears the
-    /// internal fault banner once the start call accepted the options without throwing.
+    /// Only the explicit in-App recovery button calls this. It prepares the token and invokes the
+    /// caller's explicit tunnel start. The in-App banner stays until reconciliation confirms that
+    /// the newly armed session is actually connected; merely accepting the start is not enough.
     public func reconnectManually(start: (_ options: [String: NSObject]) throws -> Void) throws {
         let options = try MemoryFuseManualRecovery.makeStartOptions(store: store)
         try start(options)
-        dismissNotice()
     }
 }

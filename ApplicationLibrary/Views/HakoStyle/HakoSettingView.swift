@@ -89,6 +89,11 @@ public enum HakoSettingsRoute {
 
 
 public struct HakoSettingView: View {
+    #if os(iOS)
+        @EnvironmentModel private var environments: ExtensionEnvironments
+        @StateObject private var memoryFuse = MemoryFuseAppIntegration.shared
+    #endif
+
     /// A destination the More tab can open.
     ///
     /// It carries everything the row needs and everything the push needs, so the two
@@ -148,6 +153,11 @@ public struct HakoSettingView: View {
 
         private var compactBody: some View {
             HakoRootScaffold {
+                #if os(iOS)
+                    if MemoryFusePolicy.consumerIntegrationEnabled, let notice = memoryFuse.notice {
+                        memoryFuseFaultBanner(notice)
+                    }
+                #endif
                 ForEach(groups) { group in
                     HakoPageSection(group.title) {
                         ForEach(Array(group.destinations.enumerated()), id: \.element.id) { index, destination in
@@ -162,10 +172,49 @@ public struct HakoSettingView: View {
                 aboutSection
             }
             .onAppear { applyPendingSettingsPage() }
+            .task {
+                #if os(iOS)
+                    let profile = environments.extensionProfile
+                    await memoryFuse.bootstrap(profile: profile)
+                    await memoryFuse.reconcile(.foreground, profile: profile)
+                #endif
+            }
             .onChangeCompat(of: pendingSettingsPage?.wrappedValue) { _ in
                 applyPendingSettingsPage()
             }
         }
+
+        #if os(iOS)
+            /// Visible directly on the real iPhone More page, not hidden behind notifications or the
+            /// other (upstream) SettingView. Denied notification permission never affects this view.
+            @ViewBuilder
+            private func memoryFuseFaultBanner(_ notice: MemoryFuseFaultNotice) -> some View {
+                HakoPageSection("VPN Safety Recovery") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(notice.title, systemImage: "exclamationmark.shield.fill")
+                            .foregroundStyle(.orange)
+                        Text(notice.appMessage)
+                            .font(.footnote)
+                        Button {
+                            Task { await memoryFuse.reconnectManually(profile: environments.extensionProfile) }
+                        } label: {
+                            Label("Reconnect manually", systemImage: "arrow.clockwise.circle.fill")
+                        }
+                        .disabled(memoryFuse.isReconnecting || environments.extensionProfile == nil)
+                        if memoryFuse.isReconnecting {
+                            ProgressView()
+                        }
+                        if let errorMessage = memoryFuse.errorMessage {
+                            Text(errorMessage)
+                                .foregroundStyle(.red)
+                                .font(.footnote)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("hako.more.memoryFuse.fault")
+                }
+            }
+        #endif
 
         @ViewBuilder
         private func navigationRow(_ destination: HakoSettingsDestination) -> some View {
@@ -285,7 +334,7 @@ public struct HakoSettingView: View {
     // MARK: - The map
 
     private var groups: [HakoSettingsSectionGroup] {
-        [
+        var result: [HakoSettingsSectionGroup] = [
             HakoSettingsSectionGroup(title: String(localized: "Connection Behavior"), destinations: [
                 HakoSettingsDestination(
                     pageKey: "onDemandRules",
@@ -343,6 +392,21 @@ public struct HakoSettingView: View {
                 ),
             ]),
         ]
+        #if os(iOS)
+            if MemoryFusePolicy.consumerIntegrationEnabled {
+                result.append(HakoSettingsSectionGroup(title: "Safety", destinations: [
+                    HakoSettingsDestination(
+                        pageKey: "memoryFuse",
+                        title: "Memory Fuse Recovery",
+                        subtitle: "Review a VPN safety stop and reconnect manually",
+                        systemImage: "exclamationmark.shield.fill",
+                        accent: HakoAccentRole.neutral,
+                        content: { AnyView(MemoryFuseRecoveryView()) }
+                    ),
+                ]))
+            }
+        #endif
+        return result
     }
 }
 

@@ -38,6 +38,9 @@ public class ExtensionProfile {
 
     public var status: NEVPNStatus
     public var connectedDate: Date?
+    /// The Network Extension connection owned by this selected product profile. The App's
+    /// memory-fuse reconciliation binds to this rather than NEVPNManager.shared().connection.
+    public var currentConnection: NEVPNConnection? { connection }
 
     public init(_ manager: NEVPNManager) {
         self.manager = manager

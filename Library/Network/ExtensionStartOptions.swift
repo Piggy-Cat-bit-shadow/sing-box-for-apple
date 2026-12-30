@@ -15,6 +15,10 @@ enum ExtensionStartOptions {
         "injectTunnelFailureAfterSeconds",
     ]
 
+    /// Never inherited, reloaded, encoded or persisted. The recovery token is accepted only from
+    /// THIS start call by the extension's start gate, consumed there, and scrubbed everywhere else.
+    static let transientOnlyKeys = debugOnlyKeys.union([MemoryFusePolicy.recoveryOptionKey])
+
     /// The two Debug acceptance values carried by one start-options dictionary.
     struct DebugOptions: Equatable {
         var forcePacketFlowFallback = false
@@ -22,7 +26,7 @@ enum ExtensionStartOptions {
     }
 
     static func encode(_ options: [String: NSObject]) throws -> Data {
-        try PropertyListSerialization.data(fromPropertyList: options, format: .binary, options: 0)
+        try PropertyListSerialization.data(fromPropertyList: withoutDebugOptions(options), format: .binary, options: 0)
     }
 
     static func decode(_ data: Data) throws -> [String: NSObject] {
@@ -58,8 +62,8 @@ enum ExtensionStartOptions {
     /// Resolves the start options exactly the way the provider does.
     ///
     /// Explicit options win; the persisted snapshot fills the rest. Both inputs are stripped of
-    /// the Debug-only keys **before** the merge, so an old snapshot cannot reintroduce a key that
-    /// this call did not pass. The provider reads the Debug values with
+    /// the transient/recovery keys **before** the merge, so an old snapshot cannot reintroduce a
+    /// key that this call did not pass. The provider reads the Debug values with
     /// `explicitDebugOptions(_:)`; `resolve` never returns them.
     static func resolve(explicit: [String: NSObject]?, persisted: [String: NSObject]?) -> [String: NSObject] {
         let explicitOptions = withoutDebugOptions(explicit ?? [:])
@@ -70,18 +74,19 @@ enum ExtensionStartOptions {
         return persistedOptions.merging(explicitOptions) { _, new in new }
     }
 
-    /// The options without the Debug-only keys.
+    /// The options without Debug-only or one-time recovery keys. `encode` applies the same filter
+    /// as a final guard even if a caller forgets to sanitize before persistence.
     ///
     /// Used on the way in (explicit start options), on the way through (a reload request) and on
     /// the way out (the persisted snapshot), so an older snapshot that still contains a key is
     /// scrubbed the first time it is read and re-written. Returns the value unchanged when there
     /// is nothing to strip.
     static func withoutDebugOptions(_ options: [String: NSObject]) -> [String: NSObject] {
-        guard !debugOnlyKeys.isDisjoint(with: options.keys) else {
+        guard !transientOnlyKeys.isDisjoint(with: options.keys) else {
             return options
         }
         var filtered = options
-        for key in debugOnlyKeys {
+        for key in transientOnlyKeys {
             filtered.removeValue(forKey: key)
         }
         return filtered

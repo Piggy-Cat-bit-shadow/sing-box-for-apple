@@ -43,7 +43,7 @@
                     Text(integration.abnormalExitText)
                     Text(integration.directTrafficText)
                         .foregroundStyle(.secondary)
-                    Text("The memory-fuse safety protection is staged and is not enabled in this build.")
+                    Text("Memory-fuse protection is active for this build. Automatic reconnect stays paused until you choose Reconnect manually.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -73,8 +73,9 @@
             }
             .navigationTitle("Memory Fuse Recovery")
             .task {
-                await integration.bootstrap()
-                await integration.reconcile(.foreground)
+                let profile = environments.extensionProfile
+                await integration.bootstrap(profile: profile)
+                await integration.reconcile(.foreground, profile: profile)
             }
         }
     }

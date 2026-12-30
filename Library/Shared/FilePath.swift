@@ -12,6 +12,12 @@ public enum FilePath {
     /// it, and this flag is the fact a diagnostic screen can show.
     public private(set) static var isUsingProcessLocalDirectory = false
 
+    /// True only when `sharedDirectory` resolved to a real App Group container. The fallback is
+    /// process-private and MUST NOT be treated as safe cross-process protection state.
+    public static var hasConfirmedSharedContainer: Bool {
+        !isUsingProcessLocalDirectory
+    }
+
     /// Resolves the directory shared between the app and its extensions.
     ///
     /// # Why this is not a force-unwrapped containerURL any more

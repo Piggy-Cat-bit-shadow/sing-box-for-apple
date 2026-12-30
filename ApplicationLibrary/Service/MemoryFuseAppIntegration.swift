@@ -27,6 +27,9 @@
         private let adapter = MemoryFuseNotificationAdapter()
         private var observers: [NSObjectProtocol] = []
         private var bootstrapped = false
+        // Strongly retain the selected product profile loaded from NETunnelProviderManager. The
+        // lifecycle singleton binds one actual connection, not NEVPNManager.shared().connection.
+        private var boundProfile: ExtensionProfile?
 
         private static let enabledDefaultsKey = "JiejieBox.MemoryFuse.notificationsUserEnabled"
         private static let purposeDefaultsKey = "JiejieBox.MemoryFuse.notificationsPurposeAccepted"
@@ -56,8 +59,15 @@
         }
 
         /// Called at cold launch. Registers only when the staged feature is enabled.
-        public func bootstrap() async {
+        public func bootstrap(profile: ExtensionProfile? = nil) async {
             guard isAvailable else { return }
+            if let profile { boundProfile = profile }
+            if boundProfile == nil {
+                // AppDelegate bootstraps before a SwiftUI view exists. Resolve the product's actual
+                // NETunnelProviderManager profile so durable fused state can still be shown even
+                // before the More/Recovery screen supplies its already-loaded environment profile.
+                boundProfile = try? await ExtensionProfile.load()
+            }
             let defaults = UserDefaults.standard
             notificationsEnabled = defaults.bool(forKey: Self.enabledDefaultsKey)
             purposeAccepted = defaults.bool(forKey: Self.purposeDefaultsKey)
@@ -65,7 +75,7 @@
             adapter.restoreUserChoice(enabled: notificationsEnabled, purposeAccepted: purposeAccepted)
             registerObserversIfNeeded()
             await refreshNotificationState()
-            await reconcile(.coldLaunch)
+            await reconcile(.coldLaunch, profile: profile)
         }
 
         private func registerObserversIfNeeded() {
@@ -82,8 +92,13 @@
                 object: nil,
                 queue: .main
             ) { [weak self] notification in
-                guard notification.object is NEVPNConnection else { return }
-                Task { @MainActor in await self?.reconcile(.statusChange) }
+                Task { @MainActor in
+                    guard let self else { return }
+                    guard let source = notification.object as? NEVPNConnection,
+                          source === self.boundProfile?.currentConnection
+                    else { return }
+                    await self.reconcile(.statusChange)
+                }
             })
         }
 
@@ -144,29 +159,44 @@
             return nil
         }
 
-        public func reconcile(_ trigger: MemoryFuseReconcileTrigger) async {
+        /// `profile` is the selected product ExtensionProfile (the one loaded from
+        /// NETunnelProviderManager). All status reads and disconnect errors are bound to its actual
+        /// connection, never the unrelated NEVPNManager.shared().connection instance.
+        public func reconcile(_ trigger: MemoryFuseReconcileTrigger, profile: ExtensionProfile? = nil) async {
             guard isAvailable else { return }
-            let connection = NEVPNManager.shared().connection
-            let status = connection.status
+            if let profile { boundProfile = profile }
+            let profileSnapshot = boundProfile
+            let connection = profileSnapshot?.currentConnection
+            let status = connection?.status ?? .invalid
             // Connecting counts as active so a just-accepted manual recovery is not immediately
             // reclassified as an unconfirmed exit before NetworkExtension reaches connected.
             let active = status == .connecting || status == .connected || status == .reasserting || status == .disconnecting
-            let error = await freshDisconnectError(for: connection)
-            let newNotice = coordinator.reconcile(
+            let connected = status == .connected
+            var error: NSError?
+            if trigger == .statusChange, let connection {
+                error = await freshDisconnectError(for: connection)
+            }
+            // The disconnect-error fetch suspends. Recheck the selected profile identity, its actual
+            // connection object and the status before attributing that error or active state.
+            guard profileSnapshot === boundProfile,
+                  profileSnapshot?.currentConnection === connection,
+                  (connection?.status ?? .invalid) == status
+            else { return }
+            let deliverableNotice = coordinator.reconcile(
                 trigger: trigger,
                 tunnelIsActive: active,
                 userStopped: false,
+                tunnelIsConnected: connected,
                 lastDisconnectErrorDomain: error?.domain,
                 lastDisconnectErrorCode: error?.code,
-                lastDisconnectErrorIsFresh: trigger == .statusChange && error != nil
+                lastDisconnectErrorIsFresh: trigger == .statusChange && error != nil,
+                connectionKnown: connection != nil
             )
-            if let newNotice {
-                notice = newNotice
-                // App-internal UI always sees the notice above. System delivery is optional and
-                // policy checks authorization/presentation settings; denial does not clear it.
-                await adapter.deliver(newNotice)
-            } else if coordinator.notice != nil {
-                notice = coordinator.notice
+            // Durable in-App state is always reflected, including on a deduped cold launch.
+            notice = coordinator.notice
+            if let deliverableNotice {
+                // Only the optional system notification is deduped. Denial never clears notice.
+                await adapter.deliver(deliverableNotice)
             }
         }
 
@@ -184,8 +214,8 @@
                     return
                 }
                 try await profile.start(memoryFuseRecoveryToken: token)
-                notice = nil
-                coordinator.dismissNotice()
+                // Keep the fault banner through acceptance and connecting. A later reconcile clears
+                // it only when the newly armed protection session reports actually connected.
             } catch {
                 // Keep the fault notice visible. A failed start may still leave the record fused.
                 errorMessage = error.localizedDescription

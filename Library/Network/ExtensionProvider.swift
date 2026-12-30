@@ -292,7 +292,29 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         let data = try Data(contentsOf: startOptionsURL)
         // HK-P2-03-R2: a snapshot written before the Debug keys were stripped may still carry one.
         // Scrub it at the read boundary, before anything can merge or read it.
-        return ExtensionStartOptions.withoutDebugOptions(try ExtensionStartOptions.decode(data))
+        let decoded = try ExtensionStartOptions.decode(data)
+        let scrubbed = ExtensionStartOptions.withoutDebugOptions(decoded)
+        if scrubbed.count != decoded.count {
+            // Old snapshots may contain a previously persisted recovery token or Debug key. Rewrite
+            // the sanitized form on disk as part of this attempt, not only in the returned value.
+            try persistStartOptions(scrubbed)
+        }
+        return scrubbed
+    }
+
+    /// Older builds encoded every explicit option, including the one-time recovery token. Scrub
+    /// that key (and legacy Debug keys) before this start can fail, independently of whether an
+    /// explicit configuration bypasses loading the persisted snapshot.
+    private func scrubPersistedStartOptionsTransientKeys() throws {
+        guard let startOptionsURL, FileManager.default.fileExists(atPath: startOptionsURL.path) else {
+            return
+        }
+        let data = try Data(contentsOf: startOptionsURL)
+        let decoded = try ExtensionStartOptions.decode(data)
+        let scrubbed = ExtensionStartOptions.withoutDebugOptions(decoded)
+        if scrubbed.count != decoded.count {
+            try persistStartOptions(scrubbed)
+        }
     }
 
     private func resolveStartOptions(_ startOptions: [String: NSObject]?) async throws -> [String: NSObject] {
@@ -395,11 +417,13 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     }
 
     override open func startTunnel(options startOptions: [String: NSObject]?) async throws {
+        var startOptionsForResolution = startOptions
         #if os(iOS)
             // Safety boundary BEFORE persisted start options, the kernel, or provider state is
             // touched. On-Demand launches normally have nil options and cannot pass a protected
             // or fused record. A token is accepted only from THIS explicit start call and is
             // consumed atomically from the durable App-Group record.
+            var memoryFuseSession: UInt64 = 0
             let memoryFuseProtectionID: String?
             if MemoryFusePolicy.consumerIntegrationEnabled {
                 let memoryFuseAuthorization = try memoryFuseProtection.authorizeExtensionStart(explicitOptions: startOptions)
@@ -407,6 +431,9 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 case let .armedFreshSession(session), let .recoveredByManualToken(session, _):
                     memoryFuseProtectionID = session
                 }
+                // The token was consumed by the gate. It must not enter effective options, the
+                // in-memory provider configuration, reloads or the persisted start snapshot.
+                startOptionsForResolution?.removeValue(forKey: MemoryFusePolicy.recoveryOptionKey)
             } else {
                 memoryFuseProtectionID = nil
             }
@@ -419,9 +446,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // again, so its reporter can no longer cancel the newer one.
         let failureSession = tunnelFailureGate.beginSession()
         #if os(iOS)
-            let memoryFuseSession = memoryFuseGate.beginSession()
-            if let memoryFuseProtectionID {
-                memoryFuseGate.setProtectionSessionID(memoryFuseProtectionID, session: memoryFuseSession)
+            if MemoryFusePolicy.consumerIntegrationEnabled {
+                memoryFuseSession = memoryFuseGate.beginSession()
+                if let memoryFuseProtectionID {
+                    memoryFuseGate.setProtectionSessionID(memoryFuseProtectionID, session: memoryFuseSession)
+                }
             }
         #endif
         debugForcePacketFlowFallback = false
@@ -450,6 +479,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         #endif
 
         startOptionsURL = URL(fileURLWithPath: basePath).appendingPathComponent(ExtensionStartOptions.snapshotFileName)
+        try scrubPersistedStartOptionsTransientKeys()
 
         #if os(macOS)
             if Variant.useSystemExtension {
@@ -470,7 +500,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         #else
             let debugOptions = ExtensionStartOptions.DebugOptions()
         #endif
-        let effectiveOptions = try await resolveStartOptions(startOptions)
+        let effectiveOptions = try await resolveStartOptions(startOptionsForResolution)
         debugForcePacketFlowFallback = debugOptions.forcePacketFlowFallback
         try applyStartOptions(effectiveOptions)
         if effectiveOptions["configContent"] == nil {
@@ -548,19 +578,19 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             Self.neighborResolverProcessSearchMode
         )
         #if os(iOS)
-            let memoryReporter = MemoryFuseReporter(
-                session: memoryFuseSession,
-                bindSink: { [weak self] session, generation in
-                    self?.handleMemoryFuseBinding(session: session, generation: generation)
-                },
-                sink: { [weak self] session, generation, footprintBytes in
-                    self?.handleMemoryFuseReport(session: session, generation: generation, footprintBytes: footprintBytes)
-                }
-            )
-            memoryFuseReporter = memoryReporter
-            // REV5 requires both bind and report on the one generated host protocol. Registration
-            // stays off with the consumer switch so no new Go sampling path is armed in staging.
             if MemoryFusePolicy.consumerIntegrationEnabled {
+                let memoryReporter = MemoryFuseReporter(
+                    session: memoryFuseSession,
+                    bindSink: { [weak self] session, generation in
+                        self?.handleMemoryFuseBinding(session: session, generation: generation)
+                    },
+                    sink: { [weak self] session, generation, footprintBytes in
+                        self?.handleMemoryFuseReport(session: session, generation: generation, footprintBytes: footprintBytes) ?? false
+                    }
+                )
+                memoryFuseReporter = memoryReporter
+                // REV5+ requires both bind and report on one generated host protocol. Inert while
+                // the consumer switch is false: no reporter is constructed or registered at all.
                 commandServer?.setIOSMemoryFuseReporter(memoryReporter)
             }
         #endif
@@ -667,8 +697,12 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         _ = try await startService()
         #if os(iOS)
             // Close the commit window: once a fuse won, never announce the tunnel as ready.
-            if let memoryFuseReporter, !memoryFuseGate.markStartPublished(session: memoryFuseReporter.session) {
-                throw MemoryFusePolicy.terminalError()
+            // This gate exists only on the enabled iOS NE path. With the feature off no reporter
+            // exists, no fuse can win, and the historical success path is untouched.
+            if MemoryFusePolicy.consumerIntegrationEnabled, let memoryFuseReporter {
+                if !memoryFuseGate.markStartPublished(session: memoryFuseReporter.session) {
+                    throw MemoryFusePolicy.terminalError()
+                }
             }
         #endif
         writeMessage("(packet-tunnel): Here I stand")
@@ -697,8 +731,12 @@ open class ExtensionProvider: NEPacketTunnelProvider {
     /// bounded variant exists for `stopTunnel`, where a reload may still hold it.
     private func unwindFailedStart() {
         #if os(iOS)
-            memoryFuseGate.beginStop()
-            memoryFuseReporter = nil
+            if MemoryFusePolicy.consumerIntegrationEnabled {
+                if let reporter = memoryFuseReporter {
+                    _ = memoryFuseGate.beginStop(session: reporter.session)
+                }
+                memoryFuseReporter = nil
+            }
         #endif
         #if os(iOS)
             stopScreenStateObserver()
@@ -1167,13 +1205,11 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         // Open the window BEFORE the replacement latch: between the two calls a report must be
         // held, not judged. With the latch first, `beginReplacement()` clears `isStopping` and a
         // report arriving in the gap would see neither stopping nor applying and could cancel live.
-        #if os(iOS)
-            if let memoryFuseReporter {
-                // Invalidate the old generation before the core publishes the replacement.
-                // A memory fuse is never deferred through this apply.
-                memoryFuseGate.beginGenerationReplacement(session: memoryFuseReporter.session)
-            }
-        #endif
+        // Do not unilaterally unbind the memory-fuse reporter here. Go serializes Bind/Report and
+        // tunnel publication under its change guard: a retained apply must still deliver an
+        // already-claimed terminal event, while a real publish/stop sends bind(0) before a
+        // successor can bind. Swift therefore follows Go's ordered bind callbacks instead of
+        // dropping the terminal event before Go decides whether the old generation survives.
         tunnelFailureGate.beginApply()
         if let attemptStopToken {
             // The stop that preceded this attempt was ours: it exists to replace the service, not
@@ -1471,8 +1507,23 @@ open class ExtensionProvider: NEPacketTunnelProvider {
 
     override open func stopTunnel(with reason: NEProviderStopReason) async {
         #if os(iOS)
-            memoryFuseGate.beginStop()
+            // Capture both identities atomically at entry, before any suspension. Teardown below
+            // may outlive this session; it must never read and clear a newer session's record.
+            let memoryFuseStopClaim: MemoryFuseStopClaim?
+            if MemoryFusePolicy.consumerIntegrationEnabled, let reporter = memoryFuseReporter {
+                memoryFuseStopClaim = memoryFuseGate.beginStop(session: reporter.session)
+            } else {
+                memoryFuseStopClaim = nil
+            }
             memoryFuseReporter = nil
+            // Confirm an unfused explicit user stop from this identity-matched entry claim before
+            // any suspension. The long teardown cannot leave an armed record that a status observer
+            // mistakes for a crash, and a later session B is protected by its different ID.
+            if reason == .userInitiated, let memoryFuseStopClaim, !memoryFuseStopClaim.fuseWon,
+               let memoryFuseSessionID = memoryFuseStopClaim.protectionSessionID
+            {
+                _ = memoryFuseProtection.confirmConfirmedNormalStop(sessionID: memoryFuseSessionID)
+            }
         #endif
         writeMessage("(packet-tunnel) stopping, reason: \(reason)")
         #if os(iOS)
@@ -1532,12 +1583,12 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             if #available(iOS 18.0, *) {
                 ControlCenter.shared.reloadControls(ofKind: ExtensionProfile.controlKind)
             }
-            // Only a confirmed explicit user stop clears an unfused armed record. Every other
-            // end (system stop, fuse/disconnect, crash, failed start) stays conservatively protected.
-            if reason == .userInitiated, let memoryFuseSessionID = memoryFuseGate.currentProtectionSessionID() {
-                _ = memoryFuseProtection.confirmConfirmedNormalStop(sessionID: memoryFuseSessionID)
+            // Only the identity-matched memory claim is released here. Durable normal-stop
+            // confirmation happened atomically at entry for an unfused explicit user stop; a fuse
+            // winner or any other end remains protected.
+            if MemoryFusePolicy.consumerIntegrationEnabled, let memoryFuseStopClaim {
+                _ = memoryFuseGate.finishStop(memoryFuseStopClaim)
             }
-            memoryFuseGate.clearProtectionSessionID()
         #endif
     }
 
@@ -1559,31 +1610,44 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             _ = memoryFuseGate.bindExpectedGeneration(session: session, generation: generation)
         }
 
-        /// Independent optional memory-fuse terminal path. Established-tunnel cancellation is
-        /// issued before any filesystem persistence. Protection was armed at start, so a process
-        /// exit before metadata write completes remains fail-closed to manual recovery.
-        private func handleMemoryFuseReport(session: UInt64, generation: Int64, footprintBytes: UInt64) {
-            guard MemoryFusePolicy.consumerIntegrationEnabled else { return }
-            let decision = memoryFuseGate.decide(session: session, generation: generation, footprintBytes: footprintBytes)
-            guard decision == .terminal else { return }
-            // Capture both decisions before delivering the terminal error. Teardown may run on
-            // another execution context while cancel is in flight and clear the in-memory session
-            // ID; the already-armed durable record still must receive this fuse metadata.
-            let cancelEstablishedTunnel = memoryFuseGate.shouldCancelTunnelOnTerminal(session: session)
-            let protectionSessionID = memoryFuseGate.currentProtectionSessionID()
-            let error = MemoryFusePolicy.terminalError()
-            if cancelEstablishedTunnel {
-                cancelTunnelWithError(error)
+        /// Independent optional memory-fuse terminal path. The gate atomically captures session,
+        /// protection ID and cancel decision. The established-tunnel cancel is issued first; the
+        /// already-armed durable record supplies fail-closed protection, so optional metadata
+        /// JSON/file-lock work is dispatched off this synchronous Go callback and off the hot path.
+        private func handleMemoryFuseReport(session: UInt64, generation: Int64, footprintBytes: UInt64) -> Bool {
+            guard MemoryFusePolicy.consumerIntegrationEnabled else { return false }
+            if let claim = memoryFuseGate.claimTerminal(
+                session: session,
+                generation: generation,
+                footprintBytes: footprintBytes
+            ) {
+                let error = MemoryFusePolicy.terminalError()
+                if claim.cancelEstablishedTunnel {
+                    cancelTunnelWithError(error)
+                }
+                // Silence the unrelated TUN path and prevent late start-success publication.
+                _ = tunnelFailureGate.beginStop()
+                if let memoryFuseSessionID = claim.protectionSessionID {
+                    let store = memoryFuseProtection
+                    let claimedGeneration = claim.generation
+                    let claimedFootprint = claim.footprintBytes
+                    DispatchQueue.global(qos: .utility).async {
+                        store.recordTerminalFuse(
+                            sessionID: memoryFuseSessionID,
+                            generation: claimedGeneration,
+                            footprintBytes: claimedFootprint
+                        )
+                    }
+                }
+                return true
             }
-            // Silence the unrelated TUN path and prevent late start-success publication.
-            _ = tunnelFailureGate.beginStop()
-            if let memoryFuseSessionID = protectionSessionID {
-                memoryFuseProtection.recordTerminalFuse(
-                    sessionID: memoryFuseSessionID,
-                    generation: generation,
-                    footprintBytes: footprintBytes
-                )
-            }
+            // Go may retry its one retained event after rebinding the same published tunnel. The
+            // original claim already scheduled cancel/metadata; acknowledge only that exact event.
+            return memoryFuseGate.acknowledgesTerminal(
+                session: session,
+                generation: generation,
+                footprintBytes: footprintBytes
+            )
         }
     #endif
 
@@ -2073,7 +2137,7 @@ private final class TunFailureReporter: TunFailureGenerationReporter, @unchecked
 
 #if os(iOS)
     /// REV5 libbox `IOSMemoryFuseReporter` generated protocol has the lowercase requirements
-    /// `bindIOSMemoryFuseGeneration(_:)` and `reportIOSMemoryFuse(_:_:)`. The class provides both
-    /// with the exact Int64/UInt64 boundary; registration remains gated by the consumer switch.
+    /// `bindIOSMemoryFuseGeneration(_:)` and `reportIOSMemoryFuse(_:_:) -> Bool` acknowledgment.
+    /// The class provides both with the exact Int64/UInt64 boundary; registration stays gated.
     extension MemoryFuseReporter: IOSMemoryFuseReporter {}
 #endif
