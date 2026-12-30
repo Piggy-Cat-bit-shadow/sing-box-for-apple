@@ -354,6 +354,7 @@ public final class MemoryFuseTerminalGate: @unchecked Sendable {
     private var stopping = true
     private var fused = false
     private var startPublished = false
+    private var terminalFootprintBytes: UInt64?
     private var protectionSessionID: String?
 
     public init() {}
@@ -365,6 +366,7 @@ public final class MemoryFuseTerminalGate: @unchecked Sendable {
         stopping = false
         fused = false
         startPublished = false
+        terminalFootprintBytes = nil
         protectionSessionID = nil
         return session
     }
@@ -416,8 +418,10 @@ public final class MemoryFuseTerminalGate: @unchecked Sendable {
                                      footprintBytes: UInt64) -> Bool
     {
         lock.lock(); defer { lock.unlock() }
-        return reportedSession == session && fused && footprintBytes > 0
-            && generation == reportedGeneration
+        guard reportedSession == session, fused, footprintBytes > 0,
+              generation == reportedGeneration, let terminalFootprintBytes
+        else { return false }
+        return footprintBytes == terminalFootprintBytes
     }
 
     /// Atomically captures the owning gate session and durable protection ID at stop entry.
@@ -455,6 +459,7 @@ public final class MemoryFuseTerminalGate: @unchecked Sendable {
         guard let generation else { return .dropUnboundGeneration }
         if generation != reportedGeneration { return .dropStaleGeneration }
         fused = true
+        terminalFootprintBytes = footprintBytes
         return .terminal
     }
 
@@ -472,6 +477,7 @@ public final class MemoryFuseTerminalGate: @unchecked Sendable {
         fused = true
         stopping = true
         startPublished = false
+        terminalFootprintBytes = footprintBytes
         return MemoryFuseTerminalClaim(
             session: reportedSession,
             protectionSessionID: protectionSessionID,
@@ -490,10 +496,4 @@ public final class MemoryFuseTerminalGate: @unchecked Sendable {
         return true
     }
 
-    /// True only for the terminal winner of an already-established start. A fuse during startup
-    /// is delivered by throwing from startTunnel, not by calling cancelTunnelWithError early.
-    public func shouldCancelTunnelOnTerminal(session expected: UInt64) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return expected == session && fused && startPublished && !stopping
-    }
 }
