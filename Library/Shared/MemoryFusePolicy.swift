@@ -1,0 +1,390 @@
+import Foundation
+
+#if canImport(Darwin)
+    import Darwin
+#endif
+
+/// iOS-only memory-fuse policy shared by the packet tunnel and the containing app.
+///
+/// The Go core owns the physical-footprint threshold and the decision to report a fuse.
+/// This Swift layer owns the platform half: an independent optional reporter adapter, the
+/// immediate terminal gate, the fixed error shown by NetworkExtension, and a conservative
+/// cross-process protection record consulted before persisted start options are read.
+public enum MemoryFusePolicy {
+    public static let errorDomain = "JiejieBox.MemoryFuse"
+    public static let errorCode = 1
+    public static let recoveryOptionKey = "memoryFuseRecoveryToken"
+    public static let recordFileName = "memory_fuse_protection.json"
+    public static let lockFileName = "memory_fuse_protection.lock"
+    public static let recoveryTokenLifetime: TimeInterval = 5 * 60
+
+    public static let localizedDescription =
+        "JiejieBox stopped the VPN tunnel to protect your device from excessive memory use. Open JiejieBox and choose Reconnect manually to try again."
+
+    /// Fixed NSError contract consumed by NetworkExtension and shown in system settings.
+    public static func terminalError() -> NSError {
+        NSError(domain: errorDomain, code: errorCode, userInfo: [
+            NSLocalizedDescriptionKey: localizedDescription,
+        ])
+    }
+}
+
+public struct MemoryFuseProtectionRecord: Codable, Equatable, Sendable {
+    public static let currentSchema = 1
+    public var schema: Int = MemoryFuseProtectionRecord.currentSchema
+    /// True from a successful extension arming until a confirmed normal stop or one-time recovery.
+    public var protectionActive: Bool
+    /// True once a fuse fired (or the store could not durably classify the end state). Only the
+    /// containing app's one-time manual-connect token may clear this condition.
+    public var manualRecoveryRequired: Bool
+    public var sessionID: String
+    public var armedAtMilliseconds: UInt64
+    public var fuseEventID: String?
+    public var fuseSessionID: String?
+    public var fuseGeneration: Int64?
+    public var fuseFootprintBytes: UInt64?
+    public var fuseAtMilliseconds: UInt64?
+    public var pendingRecoveryToken: String?
+    public var pendingRecoveryExpiresAtMilliseconds: UInt64?
+}
+
+public enum MemoryFuseStartAuthorization: Equatable, Sendable {
+    /// No protection record existed. Arm a new conservative record before reading configuration.
+    case armedFreshSession(String)
+    /// A protected/fused record was cleared by the containing app's one-time explicit token,
+    /// followed by a fresh armed session. The returned prior fuse event is retained for app UI.
+    case recoveredByManualToken(sessionID: String, fuseEventID: String?)
+}
+
+public enum MemoryFuseStoreError: Error, Equatable, LocalizedError {
+    case corruptRecord
+    case ioFailure
+    case notProtected
+
+    public var errorDescription: String? {
+        switch self {
+        case .corruptRecord: return "The memory-fuse protection record is unreadable; automatic starts remain blocked."
+        case .ioFailure: return "The memory-fuse protection record could not be read or written."
+        case .notProtected: return "No protected memory-fuse record exists for manual recovery."
+        }
+    }
+}
+
+/// Durable record in the App Group. The extension arms before configuration is loaded and marks
+/// the record terminal on fuse. Only `consumeManualRecoveryToken` clears a protected/fused record.
+/// Missing initial state is the only state that allows an unauthenticated automatic start.
+public final class MemoryFuseProtectionStore: @unchecked Sendable {
+    private let directory: URL
+    private let fileManager: FileManager
+    private let localLock = NSLock()
+    private let now: () -> UInt64
+
+    public init(directory: URL = FilePath.sharedDirectory,
+                fileManager: FileManager = .default,
+                now: @escaping () -> UInt64 = { UInt64(Date().timeIntervalSince1970 * 1000) })
+    {
+        self.directory = directory
+        self.fileManager = fileManager
+        self.now = now
+    }
+
+    private var fileURL: URL { directory.appendingPathComponent(MemoryFusePolicy.recordFileName) }
+    private var lockURL: URL { directory.appendingPathComponent(MemoryFusePolicy.lockFileName) }
+
+    private func withLock<T>(_ body: () throws -> T) throws -> T {
+        localLock.lock()
+        defer { localLock.unlock() }
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if canImport(Darwin)
+            let fd = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+            guard fd >= 0 else { throw MemoryFuseStoreError.ioFailure }
+            defer {
+                _ = flock(fd, LOCK_UN)
+                _ = close(fd)
+            }
+            while flock(fd, LOCK_EX) != 0 {
+                if errno != EINTR { throw MemoryFuseStoreError.ioFailure }
+            }
+        #endif
+        return try body()
+    }
+
+    /// nil means no record has ever been written. Existing-but-unreadable is a hard failure.
+    private func readRecord() throws -> MemoryFuseProtectionRecord? {
+        guard fileManager.fileExists(atPath: fileURL.path) else { return nil }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            let record = try JSONDecoder().decode(MemoryFuseProtectionRecord.self, from: data)
+            guard record.schema == MemoryFuseProtectionRecord.currentSchema,
+                  !record.sessionID.isEmpty
+            else { throw MemoryFuseStoreError.corruptRecord }
+            return record
+        } catch let error as MemoryFuseStoreError {
+            throw error
+        } catch {
+            throw MemoryFuseStoreError.corruptRecord
+        }
+    }
+
+    private func writeRecord(_ record: MemoryFuseProtectionRecord) throws {
+        do {
+            let data = try JSONEncoder().encode(record)
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUnlessOpen])
+        } catch {
+            throw MemoryFuseStoreError.ioFailure
+        }
+    }
+
+    public func read() throws -> MemoryFuseProtectionRecord? {
+        try withLock { try readRecord() }
+    }
+
+    /// Extension start gate. Must be called before reading persisted configuration or creating
+    /// any kernel. A missing record is a first install/start and is immediately armed. Every
+    /// existing active or fused record requires the exact, unexpired one-time token in the
+    /// explicit options of THIS start; option presence alone is never authorization.
+    public func authorizeExtensionStart(explicitOptions: [String: NSObject]?) throws -> MemoryFuseStartAuthorization {
+        try withLock {
+            let current = try readRecord()
+            if let current, current.protectionActive || current.manualRecoveryRequired {
+                guard let tokenValue = explicitOptions?[MemoryFusePolicy.recoveryOptionKey] as? NSString,
+                      case let token = String(tokenValue), !token.isEmpty,
+                      let expected = current.pendingRecoveryToken,
+                      let expires = current.pendingRecoveryExpiresAtMilliseconds,
+                      now() <= expires,
+                      Self.constantTimeEqual(token, expected)
+                else {
+                    throw MemoryFusePolicy.terminalError()
+                }
+                let newSession = UUID().uuidString
+                let priorEvent = current.fuseEventID
+                let next = MemoryFuseProtectionRecord(
+                    protectionActive: true,
+                    manualRecoveryRequired: false,
+                    sessionID: newSession,
+                    armedAtMilliseconds: now(),
+                    fuseEventID: priorEvent
+                )
+                try writeRecord(next)
+                return .recoveredByManualToken(sessionID: newSession, fuseEventID: priorEvent)
+            }
+            let session = UUID().uuidString
+            let next = MemoryFuseProtectionRecord(
+                protectionActive: true,
+                manualRecoveryRequired: false,
+                sessionID: session,
+                armedAtMilliseconds: now()
+            )
+            try writeRecord(next)
+            return .armedFreshSession(session)
+        }
+    }
+
+    /// Containing-app recovery preparation. Does not clear protection; only the extension's
+    /// consumption of this short-lived value can do that. Existing token is replaced.
+    @discardableResult
+    public func prepareManualRecoveryToken() throws -> (token: String, expiresAtMilliseconds: UInt64) {
+        try withLock {
+            guard var record = try readRecord(),
+                  record.protectionActive || record.manualRecoveryRequired
+            else { throw MemoryFuseStoreError.notProtected }
+            let token = Self.randomToken()
+            let expires = now() + UInt64(MemoryFusePolicy.recoveryTokenLifetime * 1000)
+            record.pendingRecoveryToken = token
+            record.pendingRecoveryExpiresAtMilliseconds = expires
+            try writeRecord(record)
+            return (token, expires)
+        }
+    }
+
+    /// Called by the extension exactly once when the allocated terminal error wins. It never
+    /// clears protection. Existing armed protection is left intact even if metadata write fails.
+    public func recordTerminalFuse(sessionID: String, generation: Int64, footprintBytes: UInt64) {
+        _ = try? withLock {
+            guard var record = try readRecord(), record.sessionID == sessionID else { return }
+            let event = UUID().uuidString
+            record.protectionActive = true
+            record.manualRecoveryRequired = true
+            record.fuseEventID = event
+            record.fuseSessionID = sessionID
+            record.fuseGeneration = generation
+            record.fuseFootprintBytes = footprintBytes
+            record.fuseAtMilliseconds = now()
+            record.pendingRecoveryToken = nil
+            record.pendingRecoveryExpiresAtMilliseconds = nil
+            try writeRecord(record)
+        }
+    }
+
+    /// Confirmed normal end only. A fused, replaced-session, missing, or unreadable record is not
+    /// cleared; ambiguity remains fail-closed and needs an explicit main-app recovery token.
+    @discardableResult
+    public func confirmConfirmedNormalStop(sessionID: String) -> Bool {
+        do {
+            return try withLock {
+                guard var record = try readRecord(),
+                      record.protectionActive,
+                      !record.manualRecoveryRequired,
+                      record.sessionID == sessionID
+                else { return false }
+                record.protectionActive = false
+                record.pendingRecoveryToken = nil
+                record.pendingRecoveryExpiresAtMilliseconds = nil
+                try writeRecord(record)
+                return true
+            }
+        } catch {
+            return false
+        }
+    }
+
+    public func removeRecordForTestsAndExplicitReset() throws {
+        try withLock {
+            if fileManager.fileExists(atPath: fileURL.path) {
+                try fileManager.removeItem(at: fileURL)
+            }
+        }
+    }
+
+    private static func randomToken() -> String {
+        var rng = SystemRandomNumberGenerator()
+        var bytes = [UInt8](repeating: 0, count: 32)
+        for index in bytes.indices { bytes[index] = UInt8.random(in: .min ... .max, using: &rng) }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func constantTimeEqual(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8), b = Array(rhs.utf8)
+        guard a.count == b.count else { return false }
+        var difference: UInt8 = 0
+        for index in a.indices { difference |= a[index] ^ b[index] }
+        return difference == 0
+    }
+}
+
+/// Optional platform-side reporter contract. The generated FFI adapter can call
+/// `reportMemoryFuse(generation, footprintBytes)` on an object of this type; it is deliberately
+/// distinct from the TUN failure reporter and never uses a string reason.
+public final class MemoryFuseReporter: @unchecked Sendable {
+    public typealias Sink = (_ session: UInt64, _ generation: Int64, _ footprintBytes: UInt64) -> Void
+    private let sink: Sink
+    public let session: UInt64
+
+    public init(session: UInt64, sink: @escaping Sink) {
+        self.session = session
+        self.sink = sink
+    }
+
+    /// Fixed numeric callback. It performs no logging, snapshot, allocation beyond the closure
+    /// call, or notification authorization; the provider gate below owns the one terminal call.
+    public func reportMemoryFuse(_ generation: Int64, _ footprintBytes: UInt64) {
+        sink(session, generation, footprintBytes)
+    }
+}
+
+/// Independent immediate fuse gate. Unlike the TUN failure gate it never defers through apply:
+/// an accepted fuse is terminal immediately. Session, stop ordering, replaced generation and
+/// duplicate reports are serialized under one lock; the caller performs NE operations outside it.
+public final class MemoryFuseTerminalGate: @unchecked Sendable {
+    public enum Decision: Equatable, Sendable {
+        case terminal
+        case dropStaleSession
+        case dropStaleGeneration
+        case dropStopping
+        case dropDuplicate
+        case dropInvalidFootprint
+    }
+
+    private let lock = NSLock()
+    private var session: UInt64 = 0
+    private var generation: Int64?
+    private var stopping = true
+    private var fused = false
+    private var startPublished = false
+    private var protectionSessionID: String?
+
+    public init() {}
+
+    public func beginSession() -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        session &+= 1
+        generation = nil
+        stopping = false
+        fused = false
+        startPublished = false
+        protectionSessionID = nil
+        return session
+    }
+
+    public func setProtectionSessionID(_ identifier: String, session expected: UInt64) {
+        lock.lock(); defer { lock.unlock() }
+        guard expected == session, !stopping else { return }
+        protectionSessionID = identifier
+    }
+
+    public func currentProtectionSessionID() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return protectionSessionID
+    }
+
+    public func clearProtectionSessionID() {
+        lock.lock(); defer { lock.unlock() }
+        protectionSessionID = nil
+    }
+
+    /// A replacement begins before the Go service publishes the next generation. The old number
+    /// is invalid immediately; the first new report may adopt its generation without waiting for apply.
+    public func beginGenerationReplacement(session expected: UInt64) {
+        lock.lock(); defer { lock.unlock() }
+        guard expected == session, !stopping, !fused else { return }
+        generation = nil
+    }
+
+    public func adoptGeneration(session expected: UInt64, generation newGeneration: Int64) {
+        lock.lock(); defer { lock.unlock() }
+        guard expected == session, !stopping, !fused else { return }
+        generation = newGeneration
+    }
+
+    /// Stop always wins over a report. A stopped session cannot become terminal through this gate.
+    public func beginStop() {
+        lock.lock(); defer { lock.unlock() }
+        stopping = true
+        startPublished = false
+    }
+
+    public func decide(session reportedSession: UInt64, generation reportedGeneration: Int64,
+                       footprintBytes: UInt64) -> Decision
+    {
+        lock.lock(); defer { lock.unlock() }
+        guard reportedSession == session else { return .dropStaleSession }
+        if stopping { return .dropStopping }
+        if fused { return .dropDuplicate }
+        if footprintBytes == 0 { return .dropInvalidFootprint }
+        if let generation, generation != reportedGeneration { return .dropStaleGeneration }
+        if generation == nil { generation = reportedGeneration }
+        fused = true
+        return .terminal
+    }
+
+    public func canCommitSuccessfulStart(session expected: UInt64) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return expected == session && !stopping && !fused
+    }
+
+    /// Marks the start as established before its success is returned. If a fuse already won,
+    /// this fails and the caller throws the same fixed error instead of announcing readiness.
+    public func markStartPublished(session expected: UInt64) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard expected == session, !stopping, !fused else { return false }
+        startPublished = true
+        return true
+    }
+
+    /// True only for the terminal winner of an already-established start. A fuse during startup
+    /// is delivered by throwing from startTunnel, not by calling cancelTunnelWithError early.
+    public func shouldCancelTunnelOnTerminal(session expected: UInt64) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return expected == session && fused && startPublished && !stopping
+    }
+}
