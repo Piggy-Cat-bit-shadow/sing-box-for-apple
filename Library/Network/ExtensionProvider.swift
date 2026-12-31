@@ -339,6 +339,52 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         super.init()
     }
 
+    /// Process-information sources this extension can actually serve.
+    ///
+    /// These are capability facts, not preferences. The core chooses its searcher/resolver before
+    /// the first apply, so a plain iOS extension must say it has neither source instead of letting
+    /// the historical unconditional wrapper claim turn every process-rule miss into a Swift
+    /// `Not implemented` error (or a native sysctl lookup).
+    private static var connectionOwnerProcessSearchMode: Int32 {
+        #if os(macOS)
+            if Variant.useSystemExtension {
+                return PlatformProcessSearchPlatform
+            }
+            // Ordinary macOS App Extension: the platform callback throws "Not implemented"; the
+            // native Darwin connection-owner searcher remains the legal fallback on macOS.
+            return PlatformProcessSearchNativeFallback
+        #elseif JAILBREAK
+            // ShellHelperClient serves the ownership query on jailbroken iOS.
+            return PlatformProcessSearchPlatform
+        #else
+            // Plain iOS/tvOS has neither a working platform callback nor a native sysctl lookup.
+            return PlatformProcessSearchUnsupported
+        #endif
+    }
+
+    /// The neighbor-monitor source this extension can actually serve.
+    ///
+    /// `startNeighborMonitor` only starts a monitor for a macOS System Extension. Every other
+    /// Apple build used to report success without installing anything; declare that fact so the
+    /// router either uses the native resolver or installs no resolver at all.
+    private static var neighborResolverProcessSearchMode: Int32 {
+        #if os(macOS)
+            if Variant.useSystemExtension {
+                return PlatformProcessSearchPlatform
+            }
+            // Ordinary macOS App Extension: do not claim the no-op platform monitor. The native
+            // Darwin neighbor resolver (route socket + lease files) remains available.
+            return PlatformProcessSearchNativeFallback
+        #elseif JAILBREAK
+            // Apple's startNeighborMonitor has no JAILBREAK implementation; do not claim it.
+            // The native route-socket resolver remains the fallback on a jailbroken system.
+            return PlatformProcessSearchNativeFallback
+        #else
+            // Plain iOS/tvOS: no platform monitor and no legal native neighbor source.
+            return PlatformProcessSearchUnsupported
+        #endif
+    }
+
     override open func startTunnel(options startOptions: [String: NSObject]?) async throws {
         // A new tunnel session, even when the platform reuses this provider instance.
         tunnelSessionID = UUID().uuidString
@@ -454,6 +500,14 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         } catch {
             throw ExtensionStartupError("(packet-tunnel): create command server error: \(error.localizedDescription)")
         }
+        // Declare the real process-information sources BEFORE the server starts or applies
+        // anything. The generated proxy cannot expose a capability added in Swift, so this is an
+        // explicit bound-client call. The declaration belongs to this server (reloads and
+        // rule-set updates keep it); a replacement server declares again before its first use.
+        commandServer?.setPlatformProcessSearchCapability(
+            Self.connectionOwnerProcessSearchMode,
+            Self.neighborResolverProcessSearchMode
+        )
         // The reporter is attached BEFORE the server starts serving: `commandServer.start()` is
         // the only call in this start that can open the TUN, and an engine that fails during the
         // first apply must already have somewhere to report. It is attached explicitly rather
