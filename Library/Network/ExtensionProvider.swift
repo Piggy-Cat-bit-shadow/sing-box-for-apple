@@ -500,14 +500,6 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         } catch {
             throw ExtensionStartupError("(packet-tunnel): create command server error: \(error.localizedDescription)")
         }
-        // Declare the real process-information sources BEFORE the server starts or applies
-        // anything. The generated proxy cannot expose a capability added in Swift, so this is an
-        // explicit bound-client call. The declaration belongs to this server (reloads and
-        // rule-set updates keep it); a replacement server declares again before its first use.
-        commandServer?.setPlatformProcessSearchCapability(
-            Self.connectionOwnerProcessSearchMode,
-            Self.neighborResolverProcessSearchMode
-        )
         // The reporter is attached BEFORE the server starts serving: `commandServer.start()` is
         // the only call in this start that can open the TUN, and an engine that fails during the
         // first apply must already have somewhere to report. It is attached explicitly rather
@@ -516,6 +508,14 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         let reporter = TunFailureReporter(provider: self, session: failureSession)
         commandServer?.setTunFailureGenerationReporter(reporter)
         tunFailureReporter = reporter
+        // Declare the real process-information sources BEFORE the server starts or applies
+        // anything. The generated proxy cannot expose a capability added in Swift, so this is an
+        // explicit bound-client call. The declaration belongs to this server (reloads and
+        // rule-set updates keep it); a replacement server declares again before its first use.
+        commandServer?.setPlatformProcessSearchCapability(
+            Self.connectionOwnerProcessSearchMode,
+            Self.neighborResolverProcessSearchMode
+        )
         #if DEBUG
             // Device acceptance: there is no product way to make the core fail a TUN on demand, so
             // a Debug build can inject the same report the reporter would deliver. Two calls 100 ms
