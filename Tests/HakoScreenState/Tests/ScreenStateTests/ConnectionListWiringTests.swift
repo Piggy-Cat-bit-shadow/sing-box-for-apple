@@ -64,7 +64,7 @@ final class ConnectionListWiringTests: XCTestCase {
         assertContains(source, "if let existing = connections, !existing.isEmpty { connections = [] }", "a new attempt must clear stale rows but keep first-load nil")
         assertContains(source, "self.connectionListGeneration == listToken", "a late query must compare the list generation")
         assertContains(source, "commandClient.connectionListGeneration == listToken", "an old client callback must compare the list generation")
-        assertContains(source, "await self?.performConnection(token: token, listToken: listToken)", "the attempt must pass its list generation to the task")
+        assertContains(source, "await self?.performConnection(token: token, listToken: listToken, statusInterval: statusInterval)", "the attempt must pass its list generation and status interval to the task")
         XCTAssertTrue(
             occurrences(of: "clientHandler(self, connectionToken: token, listToken: listToken)", in: source) >= 2,
             "both local and remote handlers must carry the list generation"
