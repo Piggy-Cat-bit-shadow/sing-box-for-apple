@@ -12,6 +12,7 @@ struct ReportLabel: View {
     let isRead: Bool
     let origin: String?
     var kind: String?
+    var state: PowerReportState? = nil
 
     var body: some View {
         HStack(spacing: 8) {
@@ -31,6 +32,11 @@ struct ReportLabel: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                if let state, !state.isComplete {
+                    Text(state.displayName)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
         }
     }
@@ -73,55 +79,36 @@ struct ReportFileContentView: View {
         .navigationTitle(displayName)
     }
 
-    private static let maxContentBytes: UInt64 = 2 * 1024 * 1024
-
     private nonisolated static func loadContent(fileURL: URL) async -> String {
         await BlockingIO.run {
-            guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
-                return ""
-            }
-            defer { try? handle.close() }
-            let size = (try? handle.seekToEnd()) ?? 0
-            var truncated = false
-            if size > maxContentBytes {
-                truncated = true
-                try? handle.seek(toOffset: size - maxContentBytes)
-            } else {
-                try? handle.seek(toOffset: 0)
-            }
-            guard let data = try? handle.readToEnd(), var content = String(data: data, encoding: .utf8) else {
-                return ""
-            }
-            if truncated {
-                if let lineStart = content.firstIndex(of: "\n") {
-                    content = String(content[content.index(after: lineStart)...])
-                }
-                content = "…\n" + content
-            }
-            return content
+            PowerReportArchive.previewContent(for: fileURL)
         }
     }
 }
 
 #if !os(tvOS)
     @MainActor
-    func createReportZip(reportID: String, fileURL: URL, cacheSubdirectory: String, includeConfig: Bool, includeLog: Bool, encrypt: Bool) async throws -> URL {
-        try await BlockingIO.run {
+    func createReportZip(reportID: String, fileURL: URL, cacheSubdirectory: String, includeConfig: Bool, includeLog: Bool, encrypt: Bool, reportType: ReportType) async throws -> URL {
+        let includePowerReportStatus: Bool
+        switch reportType {
+        case .power:
+            includePowerReportStatus = true
+        case .oom, .crash:
+            includePowerReportStatus = false
+        }
+        return try await BlockingIO.run {
             let tempDir = FilePath.cacheDirectory.appendingPathComponent(cacheSubdirectory, isDirectory: true)
             try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
             let tempURL = tempDir.appendingPathComponent(encrypt ? "\(reportID).zip.age" : "\(reportID).zip")
             try? FileManager.default.removeItem(at: tempURL)
-            let strippedURL = tempDir.appendingPathComponent(reportID, isDirectory: true)
-            try? FileManager.default.removeItem(at: strippedURL)
-            try FileManager.default.copyItem(at: fileURL, to: strippedURL)
-            try? FileManager.default.removeItem(at: strippedURL.appendingPathComponent(ReportArchive.readMarkerFileName))
-            if !includeConfig {
-                try? FileManager.default.removeItem(at: strippedURL.appendingPathComponent(ReportArchive.configFileName))
-            }
-            if !includeLog {
-                try? FileManager.default.removeItem(at: strippedURL.appendingPathComponent(ReportArchive.goLogFileName))
-                try? FileManager.default.removeItem(at: strippedURL.appendingPathComponent(ReportArchive.nativeLogFileName))
-            }
+            let strippedURL = try PowerReportArchive.prepareExportStaging(
+                reportID: reportID,
+                fileURL: fileURL,
+                cacheSubdirectory: cacheSubdirectory,
+                includeConfig: includeConfig,
+                includeLog: includeLog,
+                includePowerReportStatus: includePowerReportStatus
+            )
             defer { try? FileManager.default.removeItem(at: strippedURL) }
             try createZipArchive(strippedURL.path, tempURL.path, encrypt)
             return tempURL

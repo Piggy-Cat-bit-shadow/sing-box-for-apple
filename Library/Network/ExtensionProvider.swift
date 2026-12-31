@@ -437,7 +437,8 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             oomKillerEnabled: oomKillerEnabled,
             oomKillerDisabled: oomKillerDisabled,
             oomMemoryLimit: oomMemoryLimitMB * 1024 * 1024,
-            powerReportEnabled: (effectiveOptions["powerReportEnabled"] as? NSNumber)?.boolValue ?? false
+            powerReportEnabled: (effectiveOptions["powerReportEnabled"] as? NSNumber)?.boolValue
+                ?? DiagnosticDefaults.powerReportEnabled
         )
 
         do {

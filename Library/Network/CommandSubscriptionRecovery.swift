@@ -1,11 +1,11 @@
 import Foundation
 
-/// Whether the command client should keep, rebuild, or give up on its status subscription.
+/// Lifecycle, recovery, and cadence decisions for a command subscription.
 ///
 /// This is the decision `CommandClient` makes around its connection, extracted so that it can be
-/// driven directly. It is three facts and one question, deliberately not a state machine: the
-/// client already owns the subscription through `activeConnectionToken`, and the only thing that
-/// was wrong was *when* a lost subscription gets rebuilt.
+/// driven directly. The client still owns the transport through `activeConnectionToken`; this
+/// value only decides whether a subscription is wanted, whether it is parked, whether a live
+/// traffic view asks for the fast cadence, and whether an unexpected loss may be rebuilt.
 ///
 /// # Why the loss has to drive the rebuild
 ///
@@ -24,6 +24,32 @@ import Foundation
 /// and later dies again is recoverable in its turn.
 ///
 /// Foundation only, and free of Libbox, so the file that decides is the file the tests compile.
+public enum CommandSubscriptionCadence: Equatable, Sendable {
+    case liveTraffic
+    case ordinary
+    case inactive
+
+    public static let liveTrafficIntervalNanoseconds: Int64 = 1_000_000_000
+    public static let ordinaryIntervalNanoseconds: Int64 = 3_000_000_000
+
+    public var intervalNanoseconds: Int64? {
+        switch self {
+        case .liveTraffic:
+            return Self.liveTrafficIntervalNanoseconds
+        case .ordinary:
+            return Self.ordinaryIntervalNanoseconds
+        case .inactive:
+            return nil
+        }
+    }
+}
+
+/// A view-owned demand token. Holding one keeps the live-traffic cadence selected; releasing it
+/// lets the ordinary cadence return once the last holder leaves. The id is opaque to callers.
+public struct CommandLiveTrafficLease: Hashable, Sendable {
+    fileprivate let id: UInt64
+}
+
 public struct CommandSubscriptionRecovery: Equatable, Sendable {
     /// Whether a subscription is wanted at all. Raised when a connection is asked for, lowered by a
     /// teardown the client asked for. This is what tells an unexpected loss apart from a
@@ -38,9 +64,51 @@ public struct CommandSubscriptionRecovery: Equatable, Sendable {
     /// succeeded, and by a teardown.
     public private(set) var hasAttemptedRecovery = false
 
+    /// Leases belong to visible views, not to the transport. They survive a background park and an
+    /// explicit teardown, and are released only by their owner disappearing.
+    private var liveTrafficLeaseIDs: Set<UInt64> = []
+    private var nextLiveTrafficLeaseID: UInt64 = 0
+
     public init() {}
 
-    /// A connection was asked for, and the attempt is starting.
+    /// Whether any visible traffic view currently asks for the live cadence.
+    public var hasLiveTrafficDemand: Bool {
+        !liveTrafficLeaseIDs.isEmpty
+    }
+
+    /// The single cadence decision used by `CommandClient` when it builds its options.
+    public var cadence: CommandSubscriptionCadence {
+        guard wantsConnection, !isSuspended else {
+            return .inactive
+        }
+        return hasLiveTrafficDemand ? .liveTraffic : .ordinary
+    }
+
+    public var statusIntervalNanoseconds: Int64? {
+        cadence.intervalNanoseconds
+    }
+
+    /// Records that a view needs the live cadence. The returned token must be released when that
+    /// view disappears; keeping it in a Set makes duplicate releases harmless.
+    public mutating func acquireLiveTrafficLease() -> CommandLiveTrafficLease {
+        var id = nextLiveTrafficLeaseID &+ 1
+        while liveTrafficLeaseIDs.contains(id) {
+            id = id &+ 1
+        }
+        nextLiveTrafficLeaseID = id
+        liveTrafficLeaseIDs.insert(id)
+        return CommandLiveTrafficLease(id: id)
+    }
+
+    /// - Returns: whether this call removed a live lease. Releasing an already released token is a
+    ///   no-op, so a view that disappears twice cannot release another view's lease.
+    @discardableResult
+    public mutating func releaseLiveTrafficLease(_ lease: CommandLiveTrafficLease) -> Bool {
+        liveTrafficLeaseIDs.remove(lease.id) != nil
+    }
+
+    /// A connection was asked for. This may be recorded while parked: it preserves the demand for
+    /// `resume()` without itself starting a transport attempt.
     public mutating func connectionRequested() {
         wantsConnection = true
     }
@@ -51,15 +119,16 @@ public struct CommandSubscriptionRecovery: Equatable, Sendable {
     }
 
     /// The client is tearing the connection down on purpose, so there is no loss to recover from.
+    /// Live traffic leases are deliberately preserved: they describe what is on screen, and with
+    /// no wanted connection they cannot resurrect it on `resume()`.
     public mutating func teardownRequested() {
         wantsConnection = false
         hasAttemptedRecovery = false
         isSuspended = false
     }
 
-    /// The connection is being parked for the background. Only the remote path does this; a local
-    /// extension connection is left alone, which is why `resume()` is a no-op when nothing was
-    /// suspended.
+    /// The connection is being parked for the background. It applies to local and remote command
+    /// streams alike; wanted and live-traffic demand are retained for the return to foreground.
     public mutating func suspend() {
         isSuspended = true
     }
@@ -69,10 +138,10 @@ public struct CommandSubscriptionRecovery: Equatable, Sendable {
         isSuspended = false
     }
 
-    /// Whether a connect request would be accepted right now.
+    /// Whether a transport attempt would be allowed to start right now.
     ///
-    /// The same three refusals `connect()` has always made: already connected, already connecting,
-    /// or parked for the background.
+    /// Already connected, already connecting, and parked for the background all refuse an attempt.
+    /// `connect()` may still record intent while parked and wait for `resume()`.
     public func acceptsConnect(isConnected: Bool, isConnecting: Bool) -> Bool {
         !isConnected && !isConnecting && !isSuspended
     }

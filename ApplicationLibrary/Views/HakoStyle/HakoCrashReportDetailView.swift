@@ -62,7 +62,7 @@ public struct HakoCrashReportDetailView: View {
                 let zipURL = try await createReportZip(
                     reportID: report.id, fileURL: report.fileURL,
                     cacheSubdirectory: ReportType.crash.directoryName, includeConfig: includeConfig, includeLog: includeLog,
-                    encrypt: useAgeEncryption
+                    encrypt: useAgeEncryption, reportType: .crash
                 )
                 exportDocument = HakoReportZipDocument(url: zipURL)
                 showExporter = true
@@ -76,7 +76,7 @@ public struct HakoCrashReportDetailView: View {
                 let zipURL = try await createReportZip(
                     reportID: report.id, fileURL: report.fileURL,
                     cacheSubdirectory: ReportType.crash.directoryName, includeConfig: includeConfig, includeLog: includeLog,
-                    encrypt: useAgeEncryption
+                    encrypt: useAgeEncryption, reportType: .crash
                 )
                 #if os(iOS)
                     presentShareSheet(zipURL)

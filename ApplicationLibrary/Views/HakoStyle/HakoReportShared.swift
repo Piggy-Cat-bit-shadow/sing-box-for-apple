@@ -28,6 +28,7 @@ struct HakoReportLabel: View {
     let isRead: Bool
     let origin: String?
     var kind: String? = nil
+    var state: PowerReportState? = nil
 
     var body: some View {
         WithPerceptionTracking {
@@ -48,6 +49,11 @@ struct HakoReportLabel: View {
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                if let state, !state.isComplete {
+                    Text(state.displayName)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
             }
         }
         }
@@ -92,43 +98,20 @@ struct HakoReportFileContentView: View {
         }
     }
 
-    private static let maxContentBytes: UInt64 = 2 * 1024 * 1024
-
     private nonisolated static func loadContent(fileURL: URL) async -> String {
         await BlockingIO.run {
-            guard let handle = try? FileHandle(forReadingFrom: fileURL) else {
-                return ""
-            }
-            defer { try? handle.close() }
-            let size = (try? handle.seekToEnd()) ?? 0
-            var truncated = false
-            if size > maxContentBytes {
-                truncated = true
-                try? handle.seek(toOffset: size - maxContentBytes)
-            } else {
-                try? handle.seek(toOffset: 0)
-            }
-            guard let data = try? handle.readToEnd(), var content = String(data: data, encoding: .utf8) else {
-                return ""
-            }
-            if truncated {
-                if let lineStart = content.firstIndex(of: "\n") {
-                    content = String(content[content.index(after: lineStart)...])
-                }
-                content = "…\n" + content
-            }
-            return content
+            PowerReportArchive.previewContent(for: fileURL)
         }
     }
 }
 
 
-// `createReportZip(reportID:fileURL:cacheSubdirectory:includeConfig:includeLog:encrypt:)` is deliberately
+// `createReportZip(reportID:fileURL:cacheSubdirectory:includeConfig:includeLog:encrypt:reportType:)` is deliberately
 // **not** copied here. It is a module-scope free function, so renaming the file's *types* into the Hako
 // namespace did nothing to it, and upstream's `Tools/ReportShared.swift:108` declares the same signature
 // under the same live condition (`#if !os(tvOS)`), in the same target:
 //
-//     error: invalid redeclaration of 'createReportZip(reportID:fileURL:cacheSubdirectory:includeConfig:includeLog:encrypt:)'
+//     error: invalid redeclaration of 'createReportZip(reportID:fileURL:cacheSubdirectory:includeConfig:includeLog:encrypt:reportType:)'
 //
 // The three ported detail pages spell the bare name, which is what they should call - the zip has no
 // presentation in it. A copy here would be dead as well as duplicate.

@@ -54,7 +54,10 @@ public enum SharedPreferences {
 
     public static let maxLogLines = Preference<Int>("max_log_lines", defaultValue: 300)
 
-    public static let powerReportEnabled = Preference<Bool>("power_report_enabled", defaultValue: false)
+    public static let powerReportEnabled = Preference<Bool>(
+        "power_report_enabled",
+        defaultValue: DiagnosticDefaults.powerReportEnabled
+    )
 
     #if os(macOS)
         public static let oomKillerEnabled = Preference<Bool>("oom_killer_enabled", defaultValue: false)

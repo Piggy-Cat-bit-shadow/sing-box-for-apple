@@ -286,10 +286,18 @@ public struct PacketFlowMemoryState: Equatable {
     public private(set) var freezeReads = false
     private var pendingPacketsCap: Int?
     private var pendingBytesCap: Int?
+    /// Highest owner generation explicitly retired. It is monotonic for the life of the state:
+    /// clearing the applied gate (including at a new bridge start) must not re-open a retired
+    /// generation to a late apply that lost the race with the retirement.
+    private var retiredGeneration: UInt64 = 0
 
     public init() {}
 
     public mutating func reset() {
+        clearAppliedState()
+    }
+
+    private mutating func clearAppliedState() {
         appliedGeneration = 0
         appliedVersion = 0
         freezeReads = false
@@ -304,6 +312,17 @@ public struct PacketFlowMemoryState: Equatable {
             maxPendingBytes: min(baseBudget.maxPendingBytes,
                                  pendingBytesCap ?? baseBudget.maxPendingBytes)
         )
+    }
+
+    /// Whether a new uplink read must stay deferred at this backlog.
+    ///
+    /// The low-water mark belongs to the effective (possibly tightened) budget, not the bridge's
+    /// configured base budget. The bridge consults this before every `readPackets` request: a
+    /// flush that is waiting for its backoff skips the would-block path that normally records the
+    /// deferral, so without this check further completions can push the queue to its admission
+    /// cap and drop packets NetworkExtension could still have held.
+    public func shouldDeferRead(pendingPackets: Int, baseBudget: PacketFlowBudget) -> Bool {
+        !effectiveBudget(baseBudget: baseBudget).shouldResumeUplink(pendingPackets: pendingPackets)
     }
 
     public mutating func apply(_ policy: PacketFlowMemoryPolicy,
@@ -324,6 +343,9 @@ public struct PacketFlowMemoryState: Equatable {
         }
         guard policy.isValid else {
             return result(accepted: false, applied: false, .invalidPolicy)
+        }
+        if policy.generation <= retiredGeneration {
+            return result(accepted: false, applied: false, .staleGeneration)
         }
         if policy.generation < appliedGeneration {
             return result(accepted: false, applied: false, .staleGeneration)
@@ -348,11 +370,18 @@ public struct PacketFlowMemoryState: Equatable {
     public mutating func retire(generation: UInt64,
                                 bridgeGeneration: UInt64) -> PacketFlowMemoryApplyResult?
     {
-        guard generation != 0, appliedGeneration == generation else {
+        guard generation != 0 else {
+            return nil
+        }
+        // The provider retired this generation before calling here; record the fence even when
+        // the generation's first or latest apply has not reached this queue yet. A later apply
+        // for it then sees `.staleGeneration` instead of re-installing a gate already retired.
+        retiredGeneration = max(retiredGeneration, generation)
+        guard appliedGeneration == generation else {
             return nil
         }
         let version = appliedVersion
-        reset()
+        clearAppliedState()
         return PacketFlowMemoryApplyResult(
             accepted: true,
             applied: true,

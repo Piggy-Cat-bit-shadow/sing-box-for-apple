@@ -42,5 +42,6 @@ public struct DownloadTrafficCard: View {
                 )
             }
         }
+        .commandLiveTrafficDemand(commandClient)
     }
 }

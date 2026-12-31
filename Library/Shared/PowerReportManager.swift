@@ -11,6 +11,7 @@ public struct PowerReport: Identifiable, Hashable, Sendable {
     public let fileURL: URL
     public var isRead: Bool
     public let origin: String?
+    public let state: PowerReportState
 }
 
 public struct PowerReportFile: Identifiable, Hashable, Sendable {
@@ -102,37 +103,34 @@ public class PowerReportManager {
     }
 
     private nonisolated static func scanReports() -> [PowerReport] {
-        let dir = PowerReportArchive.reportsDirectory
-        guard let files = try? FileManager.default.contentsOfDirectory(
-            at: dir, includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey],
-            options: .skipsHiddenFiles
-        ) else {
-            return []
+        var scanned: [PowerReport] = []
+        let fileManager = FileManager.default
+        for artifact in PowerReportArchive.artifactURLs() {
+            let url = artifact.url
+            // A report the fixture wrote is only a report while the fixture is running.
+            let marker = url.appendingPathComponent(ReportArchive.fixtureMarkerFileName)
+            guard Variant.screenshotMode || !fileManager.fileExists(atPath: marker.path) else {
+                continue
+            }
+            let date = PowerReportArchive.reportDate(for: url)
+                ?? (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+                ?? Date.distantPast
+            let origin = PowerReportArchive.readMetadata(for: url)?.deviceOrigin
+            scanned.append(PowerReport(
+                id: url.lastPathComponent,
+                date: date,
+                fileURL: url,
+                isRead: fileManager.fileExists(atPath: url.appendingPathComponent(ReportArchive.readMarkerFileName).path),
+                origin: origin,
+                state: artifact.state
+            ))
         }
-
-        return files
-            .filter {
-                (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        return scanned.sorted {
+            if $0.date != $1.date {
+                return $0.date > $1.date
             }
-            .filter { url in
-                // A report the fixture wrote is only a report while the fixture is running.
-                let marker = url.appendingPathComponent(ReportArchive.fixtureMarkerFileName)
-                return Variant.screenshotMode || !FileManager.default.fileExists(atPath: marker.path)
-            }
-            .compactMap { url -> PowerReport? in
-                let date = PowerReportArchive.reportDate(for: url)
-                    ?? (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-                    ?? Date.distantPast
-                let origin = PowerReportArchive.readMetadata(for: url)?.deviceOrigin
-                return PowerReport(
-                    id: url.lastPathComponent,
-                    date: date,
-                    fileURL: url,
-                    isRead: FileManager.default.fileExists(atPath: url.appendingPathComponent(ReportArchive.readMarkerFileName).path),
-                    origin: origin
-                )
-            }
-            .sorted { $0.date > $1.date }
+            return $0.id > $1.id
+        }
     }
 
     public nonisolated func availableFiles(for report: PowerReport) async -> [PowerReportFile] {
@@ -196,9 +194,8 @@ public class PowerReportManager {
     }
 
     public nonisolated func deleteAll() async {
-        let dir = PowerReportArchive.reportsDirectory
         await BlockingIO.run {
-            try? FileManager.default.removeItem(at: dir)
+            PowerReportArchive.removeAllArtifacts()
         }
         await MainActor.run {
             reports.removeAll()

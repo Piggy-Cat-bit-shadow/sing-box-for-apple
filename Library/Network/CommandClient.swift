@@ -79,11 +79,14 @@ public class CommandClient {
     /// this value so they cannot publish across a disconnect.
     @PerceptionIgnored private var connectionListGeneration: UInt64 = 0
     @PerceptionIgnored private var isConnecting = false
-    @PerceptionIgnored private var suspended = false
+    /// The interval carried by the current (or most recent) attempt. Demand changes rebuild only
+    /// a live or connecting subscription; they never retry an attempt that already failed.
+    @PerceptionIgnored private var activeStatusInterval: Int64?
     /// The subscription's lifecycle: whether one is wanted, whether it is parked for the
-    /// background, and whether a loss has already been recovered from.
+    /// background, whether live traffic selects the fast cadence, and whether a loss has already
+    /// been recovered from.
     ///
-    /// All three decisions live in `CommandSubscriptionRecovery`, which is Foundation-only on
+    /// All of these decisions live in `CommandSubscriptionRecovery`, which is Foundation-only on
     /// purpose so that the tests compile the file that ships rather than a re-implementation of it.
     @PerceptionIgnored private var recovery = CommandSubscriptionRecovery()
     @PerceptionIgnored private var cancellables = Set<AnyCancellable>()
@@ -189,10 +192,34 @@ public class CommandClient {
     }
 
     public func connect() {
-        guard recovery.acceptsConnect(isConnected: isConnected, isConnecting: isConnecting) else {
+        guard !isConnected, !isConnecting else {
+            return
+        }
+        // Record intent even while parked: the foreground resume opens this connection later.
+        // An explicit disconnect clears wanted and parked state, so resume cannot revive it.
+        recovery.connectionRequested()
+        guard !recovery.isSuspended else {
             return
         }
         startConnection()
+    }
+
+    /// A live traffic card holds this lease while mounted. Acquiring demand never starts a
+    /// connection by itself; it only changes the cadence of one that is already wanted.
+    @discardableResult
+    public func acquireLiveTrafficLease() -> CommandLiveTrafficLease {
+        let lease = recovery.acquireLiveTrafficLease()
+        reconcileStatusInterval()
+        return lease
+    }
+
+    @discardableResult
+    public func releaseLiveTrafficLease(_ lease: CommandLiveTrafficLease) -> Bool {
+        guard recovery.releaseLiveTrafficLease(lease) else {
+            return false
+        }
+        reconcileStatusInterval()
+        return true
     }
 
     private func startConnection() {
@@ -205,13 +232,16 @@ public class CommandClient {
             self.commandClient = nil
         }
         recovery.connectionRequested()
+        let statusInterval = recovery.statusIntervalNanoseconds
+            ?? CommandSubscriptionCadence.ordinaryIntervalNanoseconds
+        activeStatusInterval = statusInterval
         isConnecting = true
         resetConnectionsForNewAttempt()
         activeConnectionToken &+= 1
         let token = activeConnectionToken
         let listToken = connectionListGeneration
         connectTask = Task { [weak self] in
-            await self?.performConnection(token: token, listToken: listToken)
+            await self?.performConnection(token: token, listToken: listToken, statusInterval: statusInterval)
         }
     }
 
@@ -260,6 +290,7 @@ public class CommandClient {
             self.connectTask = nil
         }
         isConnecting = false
+        activeStatusInterval = nil
         activeConnectionToken &+= 1
         discardConnectionsForDisconnectedService()
         if let commandClient {
@@ -291,10 +322,12 @@ public class CommandClient {
     }
 
     private func suspend() {
-        guard !localOnly, CommandTarget.isRemote, isConnected || isConnecting else {
+        guard !recovery.isSuspended else {
             return
         }
-        closeConnection()
+        if recovery.wantsConnection, isConnected || isConnecting {
+            closeConnection()
+        }
         recovery.suspend()
     }
 
@@ -303,7 +336,22 @@ public class CommandClient {
             return
         }
         recovery.resume()
+        guard recovery.wantsConnection else {
+            return
+        }
         isReconnecting = true
+        startConnection()
+    }
+
+    /// Re-subscribe through the existing token-fenced path when visibility changes the selected
+    /// interval. Only an active subscription is replaced; no second connection is ever opened.
+    private func reconcileStatusInterval() {
+        guard recovery.wantsConnection, !recovery.isSuspended,
+              isConnected || isConnecting,
+              let statusInterval = recovery.statusIntervalNanoseconds,
+              statusInterval != activeStatusInterval else {
+            return
+        }
         startConnection()
     }
 
@@ -366,7 +414,7 @@ public class CommandClient {
         }
     }
 
-    private nonisolated func performConnection(token: UInt64, listToken: UInt64) async {
+    private nonisolated func performConnection(token: UInt64, listToken: UInt64, statusInterval: Int64) async {
         if connectionTypes.contains(.connections) {
             await initializeConnectionFilterState()
         }
@@ -387,7 +435,7 @@ public class CommandClient {
                 CommandOutbounds
             }
         }
-        let clientOptions = CommandClientOptions(commands: commands, statusInterval: Int64(NSEC_PER_SEC))
+        let clientOptions = CommandClientOptions(commands: commands, statusInterval: statusInterval)
         let client: Libbox.CommandClient
         if !localOnly, let server = CommandTarget.remoteServer {
             do {
