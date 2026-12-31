@@ -28,20 +28,10 @@ public final class OverviewViewModel: BaseViewModel {
     /// apply was failing must not be moved back to A by B finishing late; the last accepted
     /// selection wins, which is the contract the page's one-slot queue maintains.
     public func switchProfile(_ profileID: Int64, profile: ExtensionProfile, environments: ExtensionEnvironments) async {
-        let previousProfileID = await SharedPreferences.selectedProfileID.get()
-        await SharedPreferences.selectedProfileID.set(profileID)
-        environments.selectedProfileUpdate.send()
-
-        // Nothing to apply: either the tunnel is not running (the selection is the next start's
-        // input, and it is already saved), or the reader re-selected what was already selected.
-        guard previousProfileID != profileID, profile.status.isConnected else {
-            reasserting = false
-            return
-        }
-        do {
-            try await profile.reloadService()
-        } catch {
-            await environments.restoreSelectedProfile(written: profileID, to: previousProfileID)
+        // The environment owns the whole selection, reload and rollback across this entry point
+        // and the menu bar. Only the newest accepted selection may replace the visible error.
+        let result = await environments.selectProfile(profileID, profile: profile)
+        if result.isLatest, let error = result.error {
             alert = AlertState(action: "reload service", error: error)
         }
         reasserting = false

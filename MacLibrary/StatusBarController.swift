@@ -18,6 +18,8 @@ public class StatusBarController: NSObject, NSMenuDelegate {
     private var cancellables = Set<AnyCancellable>()
     /// The newest menu-bar selection attempt allowed to report an error or refresh the menu.
     private var selectionGeneration: UInt64 = 0
+    /// Latest menu refresh only. A slower earlier read may never append or clear the menu.
+    private var profileMenuGeneration: UInt64 = 0
     private var speedMode: MenuBarExtraSpeedMode = .enabled
     private var statusItemTitle: String?
     private var statusItemIsHighlighted = false
@@ -209,8 +211,9 @@ public class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func loadProfiles() async {
+        profileMenuGeneration &+= 1
+        let generation = profileMenuGeneration
         guard let submenu = profilesItem?.submenu else { return }
-        submenu.removeAllItems()
 
         let profileList: [Library.ProfilePreview]
         do {
@@ -219,24 +222,43 @@ public class StatusBarController: NSObject, NSMenuDelegate {
             return
         }
 
-        if profileList.isEmpty {
-            let emptyItem = NSMenuItem(title: NSLocalizedString("Empty profiles", comment: ""), action: nil, keyEquivalent: "")
-            emptyItem.isEnabled = false
-            submenu.addItem(emptyItem)
+        guard generation == profileMenuGeneration, profilesItem?.submenu === submenu else {
+            return
+        }
+        var selectedProfileID = await SharedPreferences.selectedProfileID.get()
+        guard generation == profileMenuGeneration, profilesItem?.submenu === submenu else {
             return
         }
 
-        var selectedProfileID = await SharedPreferences.selectedProfileID.get()
-        if !profileList.contains(where: { $0.id == selectedProfileID }) {
-            selectedProfileID = profileList[0].id
-            await SharedPreferences.selectedProfileID.set(selectedProfileID)
+        var replacementItems: [NSMenuItem] = []
+        if profileList.isEmpty {
+            let emptyItem = NSMenuItem(title: NSLocalizedString("Empty profiles", comment: ""), action: nil, keyEquivalent: "")
+            emptyItem.isEnabled = false
+            replacementItems = [emptyItem]
+        } else {
+            if !profileList.contains(where: { $0.id == selectedProfileID }) {
+                selectedProfileID = profileList[0].id
+                await SharedPreferences.selectedProfileID.set(selectedProfileID)
+                guard generation == profileMenuGeneration, profilesItem?.submenu === submenu else {
+                    return
+                }
+            }
+            for profile in profileList {
+                let item = NSMenuItem(title: profile.name, action: #selector(selectProfile(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = profile.id
+                item.state = profile.id == selectedProfileID ? .on : .off
+                replacementItems.append(item)
+            }
         }
 
-        for profile in profileList {
-            let item = NSMenuItem(title: profile.name, action: #selector(selectProfile(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = profile.id
-            item.state = profile.id == selectedProfileID ? .on : .off
+        // Publish once, only after every read and fallback write has finished, and only if no
+        // newer refresh was started meanwhile. There is no longer an upfront clear to append onto.
+        guard generation == profileMenuGeneration, profilesItem?.submenu === submenu else {
+            return
+        }
+        submenu.removeAllItems()
+        for item in replacementItems {
             submenu.addItem(item)
         }
     }
@@ -460,29 +482,19 @@ public class StatusBarController: NSObject, NSMenuDelegate {
     /// the menu named B, the tunnel kept running A, and nothing put them back together. The
     /// dashboard had already learned to restore the previous selection under an ownership guard, so
     /// the same product produced two different outcomes for one failure. It now calls the same
-    /// helper the dashboard calls, which is the only way the two entries can stay in step.
+    /// environment-owned selection operation the dashboard calls, so both entries share its
+    /// ownership and rollback ordering.
     private func applyProfileSelection(_ profileID: Int64) async {
         selectionGeneration &+= 1
         let generation = selectionGeneration
-        let previousProfileID = await SharedPreferences.selectedProfileID.get()
-        await SharedPreferences.selectedProfileID.set(profileID)
-        environments.selectedProfileUpdate.send()
-
-        // Nothing to apply: either the tunnel is not running (the selection is the next start's
-        // input, and it is already saved), or the reader re-selected what was already selected.
-        // The profile is captured here, before the await, so the apply goes to the tunnel this
-        // selection was made for - not to whatever `extensionProfile` happens to be when the read
-        // finishes.
-        if previousProfileID != profileID, let profile = environments.extensionProfile, profile.status.isConnected {
-            do {
-                try await profile.reloadService()
-            } catch {
-                await environments.restoreSelectedProfile(written: profileID, to: previousProfileID)
-                guard generation == selectionGeneration else { return }
-                showAlert(error: error)
-            }
+        // Capture before awaiting ownership. The shared operation persists, reloads and rolls
+        // back atomically with respect to every selection started by either UI.
+        let profile = environments.extensionProfile
+        let result = await environments.selectProfile(profileID, profile: profile)
+        guard generation == selectionGeneration, result.isLatest else { return }
+        if let error = result.error {
+            showAlert(error: error)
         }
-        guard generation == selectionGeneration else { return }
         await loadProfiles()
     }
 
@@ -1208,6 +1220,12 @@ private class StatusBarHeaderView: NSView {
         }
         syncConnectionControls()
         Task {
+            // This task may have waited behind another main-actor task before running. Re-check
+            // both ownership of the attempt and that the observed object is still this profile
+            // before sending anything. A stale queued start/stop must never reach an old object.
+            guard generation == switchRequestGeneration, self.observedProfile === profile else {
+                return
+            }
             do {
                 guard let profile else {
                     // A nil profile is not "nothing to do": it means this control has no tunnel to

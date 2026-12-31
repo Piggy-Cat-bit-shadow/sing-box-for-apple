@@ -234,6 +234,19 @@ public class ExtensionEnvironments {
     public let profileUpdate = PassthroughSubject<Void, Never>()
     public let selectedProfileUpdate = PassthroughSubject<Void, Never>()
     public let openSettings = PassthroughSubject<Void, Never>()
+    /// Outcome of one selection attempt. `isLatest` answers whether any newer selection was
+    /// accepted through this environment, so an older attempt must not replace newer UI feedback.
+    public struct ProfileSelectionResult {
+        public let error: Error?
+        public let isLatest: Bool
+    }
+
+    /// Serialises selection, reload and rollback across the dashboard and the menu bar. A later
+    /// selection waits here until the current owner has either confirmed its reload or finished
+    /// restoring the previous value, so a late failure cannot belong to a newer same-ID choice.
+    @PerceptionIgnored private var isProfileSelectionOwned = false
+    @PerceptionIgnored private var profileSelectionWaiters: [CheckedContinuation<Void, Never>] = []
+    @PerceptionIgnored private var latestProfileSelectionGeneration: UInt64 = 0
     @PerceptionIgnored private var commandClientEvents: AnyCancellable?
     /// Whether a report refresh is running, and whether another one was asked for meanwhile.
     private var reportRefreshGate = ReportRefreshGate()
@@ -439,8 +452,62 @@ public class ExtensionEnvironments {
         }
     }
 
+    /// Selects a profile, applies it when connected, and restores it on failure, as one owned
+    /// operation shared by both the dashboard and the menu bar.
+    ///
+    /// Ownership spans the initial read/write, the reload and any rollback. A newer selection
+    /// waits for the current owner, so it cannot persist C (and even return to B) before the old
+    /// B attempt has finished. Once B has failed and restored A, the newer C or B becomes owner
+    /// and reads the actual restored value. The value CAS below remains as a guard against
+    /// non-selection preference writers; operation ownership prevents a newer selection from
+    /// ever being mistaken for the old attempt merely because both persisted the same ID.
+    ///
+    /// - Returns: the reload error, if any, and whether this was still the newest accepted choice.
+    public func selectProfile(_ profileID: Int64, profile: ExtensionProfile?) async -> ProfileSelectionResult {
+        latestProfileSelectionGeneration &+= 1
+        let generation = latestProfileSelectionGeneration
+        await acquireProfileSelectionOwnership()
+        defer { releaseProfileSelectionOwnership() }
+        let previousProfileID = await SharedPreferences.selectedProfileID.get()
+        await SharedPreferences.selectedProfileID.set(profileID)
+        selectedProfileUpdate.send()
+
+        var failure: Error?
+        if previousProfileID != profileID, let profile, profile.status.isConnected {
+            do {
+                try await profile.reloadService()
+            } catch {
+                await restoreSelectedProfile(written: profileID, to: previousProfileID)
+                failure = error
+            }
+        }
+        return ProfileSelectionResult(
+            error: failure,
+            isLatest: generation == latestProfileSelectionGeneration
+        )
+    }
+
+    private func acquireProfileSelectionOwnership() async {
+        if !isProfileSelectionOwned {
+            isProfileSelectionOwned = true
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            self.profileSelectionWaiters.append(continuation)
+        }
+    }
+
+    private func releaseProfileSelectionOwnership() {
+        if profileSelectionWaiters.isEmpty {
+            isProfileSelectionOwned = false
+            return
+        }
+        let next = profileSelectionWaiters.removeFirst()
+        next.resume()
+    }
+
     /// Puts the persisted profile selection back, but only while the value this attempt wrote is
-    /// still the persisted one.
+    /// still the persisted one. Called only by the serialized selection operation above.
     ///
     /// # Why ownership, and not "this call failed"
     ///
@@ -462,7 +529,7 @@ public class ExtensionEnvironments {
     ///
     /// - Returns: whether the previous selection was put back.
     @discardableResult
-    public func restoreSelectedProfile(written: Int64, to previous: Int64) async -> Bool {
+    private func restoreSelectedProfile(written: Int64, to previous: Int64) async -> Bool {
         guard previous != 0, previous != written else {
             return false
         }

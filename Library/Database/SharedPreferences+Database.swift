@@ -37,7 +37,7 @@ extension SharedPreferences {
         public nonisolated func compareAndSet(expected: T, newValue: T) async throws -> Bool where T: Equatable {
             let key = name
             let fallback = defaultValue
-            try await Database.sharedWriter.write { db in
+            return try await Database.sharedWriter.write { db in
                 let current: T
                 if let item = try Item.fetchOne(db, id: key) {
                     if T.self == String.self {

@@ -70,7 +70,7 @@ public struct StartStopButton: View {
         /// entry had only the local attempt, so a tunnel stuck in `.connecting` or `.disconnecting`
         /// looked idle and the control stayed a toggle that could send the opposite request.
         private var isBusy: Bool {
-            isStarting || profile.status == .connecting || profile.status == .disconnecting
+            isStarting || isStopping || profile.status == .connecting || profile.status == .disconnecting
         }
 
         /// Whether the transition has stopped looking like progress.
@@ -277,8 +277,16 @@ public struct StartStopButton: View {
             }
             await MainActor.run {
                 guard generation == operationGeneration, ObjectIdentifier(profile) == capturedProfileID else { return }
-                isStarting = false
                 isStopping = false
+                if !isEnabled {
+                    // A returned stop request is not a confirmed connection state, but it is no
+                    // longer a start this control is waiting to confirm.
+                    isStarting = false
+                }
+                // A returned start request is only "request accepted". Keep isStarting for the
+                // status observer to clear on .connected (and connect the command client) or on
+                // .disconnected. If confirmation arrived before this return, isStarting is already
+                // false and is deliberately not set again here.
             }
         }
 
@@ -294,6 +302,9 @@ public struct StartStopButton: View {
             let maySubmit = await MainActor.run { () -> Bool in
                 guard generation == operationGeneration, ObjectIdentifier(profile) == capturedProfileID else { return false }
                 isStopping = true
+                // The exit takes over from an unconfirmed start. If the system stays disconnected
+                // there may be no later status callback to retire that old start wait.
+                isStarting = false
                 return true
             }
             guard maySubmit else { return }
