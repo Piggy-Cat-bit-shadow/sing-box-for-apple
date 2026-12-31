@@ -97,27 +97,9 @@ public class MainViewModel: BaseViewModel {
         let appName = URL(filePath: source).lastPathComponent
         let dest = "/Applications/\(appName)"
 
-        // # Why this is no longer one `rm -rf` followed by one `mv`
-        //
-        // It was `do shell script "rm -rf '<dest>'; mv '<source>' '<dest>'"`, which has three
-        // separate failures:
-        //
-        //   the deletion came first, so a move that fails - a different volume, a permission, a
-        //   target that is in use - left the reader with NO installation, including the working one
-        //   that was already in /Applications;
-        //
-        //   neither path was escaped. A single quote anywhere in either path ended the shell word
-        //   early and let the rest of the path be parsed as shell syntax by a command running as
-        //   root; a double quote or backslash ended the AppleScript string literal the same way;
-        //
-        //   nothing was reported when the move half failed, because `do shell script` only reports
-        //   the last command's status, and `rm -rf` had already succeeded.
-        //
-        // The order below keeps the old installation until the new one is in place: move it aside,
-        // move the new one in, and only then delete the backup. If any move fails, the backup is
-        // restored. Both paths are quoted for the shell and the whole payload is encoded for the
-        // AppleScript literal, so a path with quotes cannot become syntax.
-        let script = "do shell script \(Self.appleScriptLiteral(Self.installScript(source: source, destination: dest))) with administrator privileges"
+        let script = """
+        do shell script "rm -rf '\(dest)'; mv '\(source)' '\(dest)'" with administrator privileges
+        """
 
         var error: NSDictionary?
         guard let appleScript = NSAppleScript(source: script) else { return }
@@ -132,54 +114,5 @@ public class MainViewModel: BaseViewModel {
         let url = URL(filePath: dest)
         NSWorkspace.shared.openApplication(at: url, configuration: .init())
         NSApp.terminate(nil)
-    }
-
-    /// Quotes one path as a single shell word.
-    ///
-    /// A single-quoted word is literal in `sh` except for `'` itself, which cannot appear inside it;
-    /// the standard spelling closes the quote, emits an escaped quote and reopens it.
-    private static func shellQuoted(_ path: String) -> String {
-        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    /// Encodes a value as an AppleScript string literal.
-    ///
-    /// The payload is itself a quoted literal inside `do shell script`, so a `"` or `\` has to
-    /// survive both the AppleScript parser and the shell. Backslashes are doubled first so the
-    /// second replacement cannot produce an escape the first one already consumed. The payload
-    /// deliberately contains no newlines: an AppleScript literal cannot carry one.
-    private static func appleScriptLiteral(_ value: String) -> String {
-        let escaped = value
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        return "\"\(escaped)\""
-    }
-
-    /// The install itself: keep the old bundle until the new one is in place, then delete it.
-    ///
-    /// Every statement is written out in full and joined with `; `, because an `if`/`then`/`fi` is
-    /// one statement and cannot be split by the separator. `exit 1` makes `do shell script` raise,
-    /// with the `echo ... >&2` text as the message the reader sees.
-    private static func installScript(source: String, destination: String) -> String {
-        let statements = [
-            "dest=\(shellQuoted(destination))",
-            "src=\(shellQuoted(source))",
-            // A sibling of the destination, so the old bundle is moved by a rename on the same
-            // volume rather than copied.
-            "backup=\"$dest.jiejiebox-replaced\"",
-            // A backup left behind by an interrupted run is not the installation this run is
-            // replacing; the destination is intact at this point, so it can be dropped.
-            "if [ -e \"$backup\" ]; then rm -rf \"$backup\" || exit 1; fi",
-            // The old installation is moved aside, never deleted yet.
-            "if [ -e \"$dest\" ]; then mv \"$dest\" \"$backup\" || exit 1; fi",
-            // Anything that recreated the destination between the two moves is not the bundle
-            // being replaced, and the backup above makes removing it recoverable.
-            "if [ -e \"$dest\" ]; then rm -rf \"$dest\" || exit 1; fi",
-            "if mv \"$src\" \"$dest\"; then rm -rf \"$backup\"; "
-                + "else if [ -e \"$backup\" ]; then rm -rf \"$dest\"; "
-                + "mv \"$backup\" \"$dest\" || echo \"the previous installation could not be restored from $backup\" >&2; fi; "
-                + "echo \"could not move the application to $dest\" >&2; exit 1; fi",
-        ]
-        return statements.joined(separator: "; ")
     }
 }

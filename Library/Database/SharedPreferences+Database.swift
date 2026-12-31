@@ -31,6 +31,36 @@ extension SharedPreferences {
                 logger.error("write preferences error: \(error)")
             }
         }
+
+        /// Replace a value only if it still equals `expected`, in the same
+        /// database write transaction that performs the replacement.
+        public nonisolated func compareAndSet(expected: T, newValue: T) async throws -> Bool where T: Equatable {
+            let key = name
+            let fallback = defaultValue
+            try await Database.sharedWriter.write { db in
+                let current: T
+                if let item = try Item.fetchOne(db, id: key) {
+                    if T.self == String.self {
+                        current = (String(data: item.data, encoding: .utf8) as? T) ?? fallback
+                    } else {
+                        current = try decodeBinary(from: item.data)
+                    }
+                } else {
+                    current = fallback
+                }
+                guard current == expected else {
+                    return false
+                }
+                let data: Data
+                if let stringValue = newValue as? String {
+                    data = stringValue.data(using: .utf8)!
+                } else {
+                    data = try BinaryEncoder().encode(newValue)
+                }
+                try Item(name: key, data: data).save(db)
+                return true
+            }
+        }
     }
 
     private nonisolated static func read<T: Codable>(_ name: String) async throws -> T? {

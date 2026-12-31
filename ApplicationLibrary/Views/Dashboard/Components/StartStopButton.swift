@@ -47,6 +47,9 @@ public struct StartStopButton: View {
         @State private var busySince: Date?
         /// A stop request this control has already submitted and not yet seen answered.
         @State private var isStopping = false
+        /// Incremented for every press and every profile replacement. Only the newest operation may
+        /// change this control or raise its error when its asynchronous work finishes.
+        @State private var operationGeneration: UInt64 = 0
         /// The clock the stall check reads, so it needs no second timer.
         @State private var currentTime = Date()
         #if os(iOS)
@@ -111,14 +114,18 @@ public struct StartStopButton: View {
         var body: some View {
             WithPerceptionTracking {
             Button {
-                // Read on the main actor before the task, so the action the reader sees is the
-                // action that runs even if the status moves between the press and the task's body.
+                // Capture the profile and intent synchronously on the main actor. The task never
+                // re-reads either from the live environment to decide what the press meant.
                 let isStalled = isTransitionStalled
+                let capturedProfile = profile
+                let isEnabled = isStalled ? false : !capturedProfile.status.isConnected
+                operationGeneration &+= 1
+                let generation = operationGeneration
                 Task {
                     if isStalled {
-                        await requestStop()
+                        await requestStop(profile: capturedProfile, generation: generation)
                     } else {
-                        await switchProfile(!profile.status.isConnected)
+                        await switchProfile(isEnabled, profile: capturedProfile, generation: generation)
                     }
                 }
             } label: {
@@ -145,7 +152,9 @@ public struct StartStopButton: View {
                 .disabled(!canAct)
                 .alert($alert)
                 .onChangeCompat(of: profile.status) { status in
+                    let generation = operationGeneration
                     Task { @MainActor in
+                        guard generation == operationGeneration else { return }
                         #if os(macOS)
                             // A status notification means the system has answered whatever was in
                             // flight, one way or another. Clearing the flag here keeps a request
@@ -162,6 +171,15 @@ public struct StartStopButton: View {
                         }
                     }
                 }
+                .onChangeCompat(of: ObjectIdentifier(profile)) { _ in
+                    // A replacement owns the control from now on; the old profile's late completion
+                    // must not clear flags or raise an alert for the new one.
+                    operationGeneration &+= 1
+                    isStarting = false
+                    isStopping = false
+                    currentTime = Date()
+                    busySince = isBusy ? currentTime : nil
+                }
                 // The clock starts and stops with the transition itself, so the grace period is
                 // measured from the attempt rather than from the last status notification.
                 .onChangeCompat(of: isBusy) { busy in
@@ -173,6 +191,11 @@ public struct StartStopButton: View {
                 }
                 .task(id: tracksTime) {
                     guard tracksTime else { return }
+                    // The initial load can already be connecting/disconnecting, in which case
+                    // onChangeCompat(of: isBusy) never fires. Seed the window on first busy sight.
+                    if busySince == nil {
+                        busySince = Date()
+                    }
                     while !Task.isCancelled {
                         currentTime = Date()
                         do {
@@ -223,20 +246,39 @@ public struct StartStopButton: View {
             #endif
         }
 
-        private nonisolated func switchProfile(_ isEnabled: Bool) async {
+        private nonisolated func switchProfile(
+            _ isEnabled: Bool,
+            profile capturedProfile: ExtensionProfile,
+            generation: UInt64
+        ) async {
+            let capturedProfileID = ObjectIdentifier(capturedProfile)
+            let maySubmit = await MainActor.run { () -> Bool in
+                guard generation == operationGeneration, ObjectIdentifier(profile) == capturedProfileID else { return false }
+                isStarting = isEnabled
+                isStopping = false
+                return true
+            }
+            guard maySubmit else { return }
             do {
                 if isEnabled {
-                    await MainActor.run { isStarting = true }
-                    try await profile.start()
+                    try await capturedProfile.start()
                 } else {
-                    try await profile.stop()
+                    try await capturedProfile.stop()
                 }
             } catch {
                 await MainActor.run {
+                    guard generation == operationGeneration, ObjectIdentifier(profile) == capturedProfileID else { return }
                     isStarting = false
+                    isStopping = false
                     let action = isEnabled ? "start service" : "stop service"
                     alert = AlertState(action: action, error: error)
                 }
+                return
+            }
+            await MainActor.run {
+                guard generation == operationGeneration, ObjectIdentifier(profile) == capturedProfileID else { return }
+                isStarting = false
+                isStopping = false
             }
         }
 
@@ -247,18 +289,26 @@ public struct StartStopButton: View {
         /// is neither a second teardown nor a wait that can strand this button. The flag only stops
         /// this control from re-entering while the request is being submitted, and any status change
         /// clears it as well.
-        private nonisolated func requestStop() async {
-            await MainActor.run {
+        private nonisolated func requestStop(profile capturedProfile: ExtensionProfile, generation: UInt64) async {
+            let capturedProfileID = ObjectIdentifier(capturedProfile)
+            let maySubmit = await MainActor.run { () -> Bool in
+                guard generation == operationGeneration, ObjectIdentifier(profile) == capturedProfileID else { return false }
                 isStopping = true
+                return true
             }
+            guard maySubmit else { return }
             do {
-                try await profile.stop()
+                try await capturedProfile.stop()
             } catch {
                 await MainActor.run {
+                    guard generation == operationGeneration, ObjectIdentifier(profile) == capturedProfileID else { return }
+                    isStopping = false
                     alert = AlertState(action: "stop service", error: error)
                 }
+                return
             }
             await MainActor.run {
+                guard generation == operationGeneration, ObjectIdentifier(profile) == capturedProfileID else { return }
                 isStopping = false
             }
         }

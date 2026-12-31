@@ -466,13 +466,19 @@ public class ExtensionEnvironments {
         guard previous != 0, previous != written else {
             return false
         }
-        let current = await SharedPreferences.selectedProfileID.get()
-        guard current == written else {
+        do {
+            let restored = try await SharedPreferences.selectedProfileID.compareAndSet(
+                expected: written,
+                newValue: previous
+            )
+            if restored {
+                selectedProfileUpdate.send()
+            }
+            return restored
+        } catch {
+            logger.error("restore selected profile error: \(error)")
             return false
         }
-        await SharedPreferences.selectedProfileID.set(previous)
-        selectedProfileUpdate.send()
-        return true
     }
 
     private func handleRemoteControlError(_ message: String) {

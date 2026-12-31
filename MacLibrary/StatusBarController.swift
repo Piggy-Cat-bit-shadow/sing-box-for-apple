@@ -16,6 +16,8 @@ public class StatusBarController: NSObject, NSMenuDelegate {
     private var commandClient: Library.CommandClient?
     private var speedObservation: Task<Void, Never>?
     private var cancellables = Set<AnyCancellable>()
+    /// The newest menu-bar selection attempt allowed to report an error or refresh the menu.
+    private var selectionGeneration: UInt64 = 0
     private var speedMode: MenuBarExtraSpeedMode = .enabled
     private var statusItemTitle: String?
     private var statusItemIsHighlighted = false
@@ -155,7 +157,9 @@ public class StatusBarController: NSObject, NSMenuDelegate {
         Task { [weak self, environments] in
             for await _ in Perceptions({ environments.extensionProfile?.status }) {
                 guard let self else { return }
-                self.headerView?.updateProfile(environments.extensionProfile)
+                let profile = environments.extensionProfile
+                self.headerView?.updateProfile(profile)
+                self.headerView?.profileStatusDidChange()
                 self.updateStatusItemConnected()
                 self.updateCommandClient()
                 self.updateGroupsVisibility()
@@ -458,6 +462,8 @@ public class StatusBarController: NSObject, NSMenuDelegate {
     /// the same product produced two different outcomes for one failure. It now calls the same
     /// helper the dashboard calls, which is the only way the two entries can stay in step.
     private func applyProfileSelection(_ profileID: Int64) async {
+        selectionGeneration &+= 1
+        let generation = selectionGeneration
         let previousProfileID = await SharedPreferences.selectedProfileID.get()
         await SharedPreferences.selectedProfileID.set(profileID)
         environments.selectedProfileUpdate.send()
@@ -472,9 +478,11 @@ public class StatusBarController: NSObject, NSMenuDelegate {
                 try await profile.reloadService()
             } catch {
                 await environments.restoreSelectedProfile(written: profileID, to: previousProfileID)
+                guard generation == selectionGeneration else { return }
                 showAlert(error: error)
             }
         }
+        guard generation == selectionGeneration else { return }
         await loadProfiles()
     }
 
@@ -976,7 +984,6 @@ private class StatusBarHeaderView: NSView {
     /// The exit a transition that stopped moving needs, drawn in place of the switch.
     private let stopButton: NSButton
     private let loadingIndicator: NSProgressIndicator
-    private var cancellables = Set<AnyCancellable>()
 
     /// The profile this control is drawing, and the only one its requests may address.
     ///
@@ -1080,8 +1087,8 @@ private class StatusBarHeaderView: NSView {
     ///
     /// A different object - or none - owns these controls from here on. Anything still in flight was
     /// issued for the previous one, so its generation is retired: a late answer cannot move this
-    /// switch or raise its error. The old subscription is released as well, instead of writing these
-    /// hidden controls forever while holding the previous profile alive.
+    /// switch or raise its error. This header keeps no status subscription of its own: the
+    /// controller's outer Perceptions loop is the one observer that supplies status updates.
     func updateProfile(_ profile: ExtensionProfile?) {
         if profile !== observedProfile {
             switchRequestGeneration &+= 1
@@ -1090,28 +1097,19 @@ private class StatusBarHeaderView: NSView {
             busySince = nil
             stallTimer?.invalidate()
             stallTimer = nil
-            cancellables.removeAll()
             observedProfile = profile
-            if let profile {
-                observeProfileStatus(profile)
-            }
         }
         syncConnectionControls()
     }
 
-    private func observeProfileStatus(_ profile: ExtensionProfile) {
-        cancellables.removeAll()
-        profile.$status
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                guard let self else { return }
-                // The system answering a stop is one of the ways this control's own stop request
-                // ends; clearing the flag here keeps a request that outlived its usefulness from
-                // leaving the emergency control disabled.
-                isStopping = false
-                syncConnectionControls()
-            }
-            .store(in: &cancellables)
+    /// A real status observation arrived from the controller's outer Perceptions loop.
+    /// Ordinary menu refreshes call `updateProfile` only, so they cannot erase an in-flight request.
+    func profileStatusDidChange() {
+        // The system answering a stop is one of the ways this control's own stop request ends;
+        // clearing the flag here keeps a request that outlived its usefulness from leaving the
+        // emergency control disabled.
+        isStopping = false
+        syncConnectionControls()
     }
 
     /// Whether the tunnel, or a request this control submitted, is in a transition.
@@ -1225,8 +1223,8 @@ private class StatusBarHeaderView: NSView {
                 } else {
                     try await profile.stop()
                 }
-                // Nothing to write on success: the switch follows the profile's own `$status`.
-                // The pending flag is cleared here rather than only in that subscription so a
+                // Nothing to write on success: the switch follows the outer Perceptions loop's
+                // status observation. The pending flag is cleared here rather than only there so a
                 // request the status never notices cannot leave the control working forever.
                 guard generation == switchRequestGeneration else {
                     return
