@@ -1,8 +1,8 @@
 import Foundation
 
-/// Pure-Foundation option names shared by the extension's start gate and start-options resolver.
-/// This deliberately has no dependency on `MemoryFusePolicy` or `FilePath`, so the existing SwiftPM
-/// Policy target can compile `ExtensionStartOptions.swift` with the same single source of truth.
+/// Legacy start-option key from v0.1.73's removed recovery-token design. It is retained only so
+/// old snapshots are filtered before they can enter effective configuration or be persisted again.
+/// Nothing reads, creates, validates or authorizes with this value.
 public enum MemoryFuseOptionContract {
-    public static let recoveryOptionKey = "memoryFuseRecoveryToken"
+    public static let legacyRecoveryOptionKey = "memoryFuseRecoveryToken"
 }

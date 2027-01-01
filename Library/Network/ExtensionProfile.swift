@@ -243,7 +243,7 @@ public class ExtensionProfile {
         }
     }
 
-    public func start(memoryFuseRecoveryToken: String? = nil) async throws {
+    public func start() async throws {
         if isMock {
             status = .connecting
             try await Task.sleep(nanoseconds: 500_000_000)
@@ -285,15 +285,7 @@ public class ExtensionProfile {
         }
         await applyProtocolConfiguration()
         try await manager.saveToPreferences()
-        var options = try await prepareStartOptions()
-        #if os(iOS)
-            // Only the explicit App manual-recovery action passes this freshly prepared one-time
-            // token. Ordinary start(), widget and On-Demand paths never set it. The extension still
-            // validates/consumes it from the durable record; a token alone does not bypass policy.
-            if let memoryFuseRecoveryToken {
-                options[MemoryFusePolicy.recoveryOptionKey] = NSString(string: memoryFuseRecoveryToken)
-            }
-        #endif
+        let options = try await prepareStartOptions()
         try manager.connection.startVPNTunnel(options: options)
     }
 

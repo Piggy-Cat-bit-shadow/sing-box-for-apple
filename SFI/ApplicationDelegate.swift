@@ -39,11 +39,20 @@ class ApplicationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
             ),
         ])
         notificationCenter.delegate = self
-        // Memory-fuse App lifecycle: bootstrap registers durable recovery/notification state;
-        // the single notification delegate remains this ApplicationDelegate.
-        Task { @MainActor in
-            await MemoryFuseAppIntegration.shared.bootstrap()
-        }
+        #if os(iOS)
+            // The memory fuse is always enabled with the tunnel. Only Apple's own notification
+            // permission is needed, and only the system prompt may be shown; refusing it never
+            // affects connection, protection or the next start.
+            Task {
+                let settings = await notificationCenter.notificationSettings()
+                guard settings.authorizationStatus == .notDetermined else { return }
+                do {
+                    _ = try await notificationCenter.requestAuthorization(options: [.alert, .sound])
+                } catch {
+                    NSLog("request notification authorization error: \(error.localizedDescription)")
+                }
+            }
+        #endif
         #if JAILBREAK
             // usernotificationsd only registers the live BulletinBoard data provider that gates
             // delivery once requestAuthorization runs from the host app; it never reaches that path
@@ -61,16 +70,7 @@ class ApplicationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
     }
 
     func userNotificationCenter(_: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        if let memoryFuseOptions = await MemoryFuseAppIntegration.shared.foregroundOptions(for: notification) {
-            return memoryFuseOptions
-        }
         return .banner
-    }
-
-    func applicationDidBecomeActive(_: UIApplication) {
-        Task { @MainActor in
-            await MemoryFuseAppIntegration.shared.reconcile(.foreground)
-        }
     }
 
     func userNotificationCenter(_: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

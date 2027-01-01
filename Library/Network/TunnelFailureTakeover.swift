@@ -155,6 +155,14 @@ public struct TunnelFailureTakeover {
         return stopToken
     }
 
+    /// A session-scoped stop for a callback that belongs to an earlier start. The newer session's
+    /// failure gate is untouched when the expected session is no longer current.
+    @discardableResult
+    public mutating func beginStop(ifSessionIs expected: UInt64) -> UInt64? {
+        guard expected == session else { return nil }
+        return beginStop()
+    }
+
     /// Re-arms the rule for a service instance that has just replaced the stopped one.
     ///
     /// The provider calls this **after** the apply result says the TUN was actually reinstalled,
@@ -410,6 +418,13 @@ public final class TunnelFailureGate {
         lock.lock()
         defer { lock.unlock() }
         return takeover.beginStop()
+    }
+
+    @discardableResult
+    public func beginStop(ifSessionIs expected: UInt64) -> UInt64? {
+        lock.lock()
+        defer { lock.unlock() }
+        return takeover.beginStop(ifSessionIs: expected)
     }
 
     public func currentStopToken() -> UInt64 {

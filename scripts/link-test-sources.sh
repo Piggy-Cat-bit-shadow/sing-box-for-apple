@@ -114,9 +114,11 @@ takeover=(
     "Library/Network/TunnelFailureTakeover.swift"
     "Library/Network/PacketFlowPolicy.swift"
     "Library/Network/ExtensionStartOptions.swift"
-    # Pure-Foundation option-key contract needed by ExtensionStartOptions without pulling in the
-    # FilePath-dependent MemoryFusePolicy into this host-only Policy target.
+    "Library/Network/ProviderStartGate.swift"
+    # The pure-Foundation contract and current-session fuse gate now both compile into Policy.
+    # MemoryFusePolicy has no FilePath, NetworkExtension, or UserNotifications dependency.
     "Library/Shared/MemoryFuseOptionContract.swift"
+    "Library/Shared/MemoryFusePolicy.swift"
 )
 contract=(
     "Library/Network/CommandScope.swift"
