@@ -11,10 +11,9 @@ import Foundation
 /// immediate terminal gate, the fixed error shown by NetworkExtension, and a conservative
 /// cross-process protection record consulted before persisted start options are read.
 public enum MemoryFusePolicy {
-    /// Staged rollout switch. The App recovery/notification adapter and the real Go FFI reporter
-    /// registration are not yet complete, so the extension guard stays inert by default. Flip only
-    /// in the reviewed integration commit that lands both dependencies and native validation.
-    public static let consumerIntegrationEnabled = false
+    /// Release switch for the iOS-only fuse. The App recovery/notification adapter and the
+    /// generation-bound Go FFI reporter are the integration landed with this switch.
+    public static let consumerIntegrationEnabled = true
     public static let errorDomain = "JiejieBox.MemoryFuse"
     public static let errorCode = 1
     public static let recoveryOptionKey = MemoryFuseOptionContract.recoveryOptionKey

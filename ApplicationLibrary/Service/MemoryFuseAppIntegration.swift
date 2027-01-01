@@ -6,9 +6,8 @@
     import UIKit
     import UserNotifications
 
-    /// Minimal App-side lifecycle owner for the staged memory-fuse recovery UI. It stays dormant
-    /// while MemoryFusePolicy.consumerIntegrationEnabled is false, so no existing behavior changes
-    /// before the Go FFI registration and native validation are complete.
+    /// App-side lifecycle owner for the memory-fuse recovery UI. It is available when the
+    /// iOS feature switch is enabled; callers retain their existing lifecycle when unavailable.
     @MainActor
     public final class MemoryFuseAppIntegration: ObservableObject {
         public static let shared = MemoryFuseAppIntegration()
@@ -58,7 +57,7 @@
             }
         }
 
-        /// Called at cold launch. Registers only when the staged feature is enabled.
+        /// Called at cold launch. Registers only when the feature is enabled.
         public func bootstrap(profile: ExtensionProfile? = nil) async {
             guard isAvailable else { return }
             if let profile { boundProfile = profile }

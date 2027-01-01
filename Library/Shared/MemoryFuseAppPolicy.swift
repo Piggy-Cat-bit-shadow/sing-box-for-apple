@@ -1,6 +1,6 @@
 import Foundation
 
-/// App-facing state for the staged memory-fuse feature. Pure Foundation so host tests can exercise
+/// App-facing state for the iOS memory-fuse feature. Pure Foundation so host tests can exercise
 /// permission, dedupe and recovery decisions without UserNotifications or NetworkExtension.
 public enum MemoryFuseNotificationPermission: String, Codable, Equatable, Sendable {
     case notDetermined
