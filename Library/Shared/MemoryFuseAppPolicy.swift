@@ -191,22 +191,31 @@ public struct MemoryFuseAppReconciler {
 /// Persistent one-notice-per-event ledger. The event ID changes for each fuse/unconfirmed session;
 /// repeated notifications, foreground/status reconciliation and cold launches cannot duplicate it.
 public final class MemoryFuseNoticeLedger: @unchecked Sendable {
+    private let directory: URL
     private let url: URL
     private let lockURL: URL
+    private let submissionURL: URL
     private let fileManager: FileManager
     private let lock = NSLock()
 
     public init(directory: URL = FilePath.sharedDirectory, fileManager: FileManager = .default) {
+        self.directory = directory
         url = directory.appendingPathComponent("memory_fuse_notice_ledger.json")
         lockURL = directory.appendingPathComponent("memory_fuse_notice_ledger.lock")
+        submissionURL = directory.appendingPathComponent("memory_fuse_notice_submission.lock")
         self.fileManager = fileManager
     }
 
     /// Strength 1 is an unconfirmed-end warning; strength 2 is the confirmed memory fuse.
-    /// A stronger reservation for the same session may upgrade the earlier notice in place.
+    /// Strengths are COMMITTED platform submissions. Pending fields identify the one in-flight
+    /// submission while the cross-process submission lock is held; they are never treated as
+    /// delivered strength and cannot suppress a retry after rollback or a crashed submitter.
     private struct State: Codable {
         var presentedEventIDs: [String]
         var strengths: [String: Int]?
+        var pendingToken: String?
+        var pendingEventID: String?
+        var pendingStrength: Int?
     }
 
     private func readStateLocked() -> State {
@@ -216,16 +225,20 @@ public final class MemoryFuseNoticeLedger: @unchecked Sendable {
         return State(presentedEventIDs: [])
     }
 
+    private func deliveredStrengths(_ state: State) -> [String: Int] {
+        state.strengths ?? Dictionary(uniqueKeysWithValues: state.presentedEventIDs.map { ($0, 1) })
+    }
+
     private func writeStateLocked(_ state: State) -> Bool {
         guard let data = try? JSONEncoder().encode(state) else { return false }
         return (try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
     }
 
-    private func acquireCrossProcessLockLocked() -> Int32? {
-        guard (try? fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil
+    private func openLock(_ target: URL) -> Int32? {
+        guard (try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)) != nil
         else { return nil }
         #if canImport(Darwin)
-            let fd = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+            let fd = open(target.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
             guard fd >= 0 else { return nil }
             while flock(fd, LOCK_EX) != 0 {
                 if errno != EINTR {
@@ -239,76 +252,120 @@ public final class MemoryFuseNoticeLedger: @unchecked Sendable {
         #endif
     }
 
-    private func releaseCrossProcessLock(_ fd: Int32) {
+    private func closeLock(_ fd: Int32) {
         #if canImport(Darwin)
             _ = flock(fd, LOCK_UN)
             _ = close(fd)
         #endif
     }
 
-    /// Reserve one delivery (or an upgrade to a stronger cause) for this session-stable key.
-    /// Returns the previous strength (0 means none), or nil when already at/past the requested
-    /// strength or the shared ledger is unavailable. The caller must restore the previous
-    /// strength with rollback if the platform rejects submission.
-    public func reserve(_ eventID: String, strength: Int) -> Int? {
+    /// Begin the sole authorized submission for a session-stable notification key. The
+    /// cross-process submission mutex is held through the platform `add` completion, so a
+    /// strength-1 warning can never complete after (and overwrite) a strength-2 fuse upgrade.
+    /// Returns nil when this exact/stronger notice is already committed. The caller must finish
+    /// the returned reservation with commit (platform accepted) or rollback (submission failed).
+    public func beginReservation(_ eventID: String, strength: Int) -> MemoryFuseNoticeReservation? {
         let wanted = max(1, strength)
-        lock.lock(); defer { lock.unlock() }
-        guard let fd = acquireCrossProcessLockLocked() else { return nil }
-        defer { releaseCrossProcessLock(fd) }
-        var state = readStateLocked()
-        var strengths = state.strengths ?? Dictionary(uniqueKeysWithValues: state.presentedEventIDs.map { ($0, 1) })
-        let previous = strengths[eventID] ?? 0
-        guard previous < wanted else { return nil }
-        strengths[eventID] = wanted
-        if !state.presentedEventIDs.contains(eventID) { state.presentedEventIDs.append(eventID) }
-        // Keep a small recent set; sessions are unique and a later fuse can only upgrade them.
-        while state.presentedEventIDs.count > 32 {
-            let removed = state.presentedEventIDs.removeFirst()
-            strengths.removeValue(forKey: removed)
+        lock.lock()
+        guard let submissionFD = openLock(submissionURL) else { lock.unlock(); return nil }
+        guard let stateFD = openLock(lockURL) else {
+            closeLock(submissionFD); lock.unlock(); return nil
         }
-        state.strengths = strengths
-        guard writeStateLocked(state) else { return nil }
-        return previous
+        var state = readStateLocked()
+        let delivered = deliveredStrengths(state)
+        let previous = delivered[eventID] ?? 0
+        if previous >= wanted {
+            closeLock(stateFD); closeLock(submissionFD); lock.unlock(); return nil
+        }
+        let token = UUID().uuidString
+        state.strengths = delivered
+        state.pendingToken = token
+        state.pendingEventID = eventID
+        state.pendingStrength = wanted
+        let wrote = writeStateLocked(state)
+        closeLock(stateFD)
+        guard wrote else { closeLock(submissionFD); lock.unlock(); return nil }
+        return MemoryFuseNoticeReservation(
+            ledger: self, eventID: eventID, strength: wanted, token: token,
+            submissionFD: submissionFD, previousStrength: previous
+        )
     }
 
-    public func claim(_ eventID: String) -> Bool {
-        reserve(eventID, strength: 1) != nil
+    fileprivate func finish(_ reservation: MemoryFuseNoticeReservation, committed: Bool) -> Bool {
+        // The successful reservation owns the ledger's local lock from beginReservation until
+        // this method releases it; finish itself never reacquires that lock.
+        guard let stateFD = openLock(lockURL) else {
+            closeLock(reservation.submissionFD); lock.unlock(); return false
+        }
+        var state = readStateLocked()
+        guard state.pendingToken == reservation.token,
+              state.pendingEventID == reservation.eventID,
+              state.pendingStrength == reservation.strength
+        else {
+            closeLock(stateFD); closeLock(reservation.submissionFD); lock.unlock(); return false
+        }
+        var delivered = deliveredStrengths(state)
+        if committed, reservation.strength > (delivered[reservation.eventID] ?? 0) {
+            delivered[reservation.eventID] = reservation.strength
+            if !state.presentedEventIDs.contains(reservation.eventID) {
+                state.presentedEventIDs.append(reservation.eventID)
+            }
+            while state.presentedEventIDs.count > 32 {
+                let removed = state.presentedEventIDs.removeFirst()
+                delivered.removeValue(forKey: removed)
+            }
+        }
+        state.strengths = delivered
+        state.pendingToken = nil
+        state.pendingEventID = nil
+        state.pendingStrength = nil
+        let wrote = writeStateLocked(state)
+        closeLock(stateFD)
+        closeLock(reservation.submissionFD)
+        lock.unlock()
+        return wrote
+    }
+}
+
+/// A single in-flight system-notification submission. While alive it owns the cross-process
+/// submission order and the ledger's local lock. `commit` records the accepted strength;
+/// `rollback` discards only the pending reservation and leaves prior committed deliveries.
+public final class MemoryFuseNoticeReservation: @unchecked Sendable {
+    fileprivate let ledger: MemoryFuseNoticeLedger
+    public let eventID: String
+    public let strength: Int
+    public let previousStrength: Int
+    fileprivate let token: String
+    fileprivate let submissionFD: Int32
+    private let activityLock = NSLock()
+    private var active = true
+
+    fileprivate init(ledger: MemoryFuseNoticeLedger, eventID: String, strength: Int,
+                     token: String, submissionFD: Int32, previousStrength: Int)
+    {
+        self.ledger = ledger
+        self.eventID = eventID
+        self.strength = strength
+        self.previousStrength = previousStrength
+        self.token = token
+        self.submissionFD = submissionFD
     }
 
-    /// Restore exactly the strength that existed before a failed submission. If the entry has
-    /// since reached a different strength, leave it untouched so another owner's successful
-    /// delivery/upgrade cannot be undone.
+    private func finish(committed: Bool) -> Bool {
+        activityLock.lock(); defer { activityLock.unlock() }
+        guard active else { return false }
+        active = false
+        return ledger.finish(self, committed: committed)
+    }
+
     @discardableResult
-    public func rollback(_ eventID: String, strength: Int, previousStrength: Int) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard let fd = acquireCrossProcessLockLocked() else { return false }
-        defer { releaseCrossProcessLock(fd) }
-        var state = readStateLocked()
-        var strengths = state.strengths ?? Dictionary(uniqueKeysWithValues: state.presentedEventIDs.map { ($0, 1) })
-        guard strengths[eventID] == max(1, strength) else { return false }
-        if previousStrength > 0 {
-            strengths[eventID] = previousStrength
-        } else {
-            strengths.removeValue(forKey: eventID)
-            state.presentedEventIDs.removeAll { $0 == eventID }
-        }
-        if !state.presentedEventIDs.contains(eventID), previousStrength > 0 {
-            state.presentedEventIDs.append(eventID)
-        }
-        state.strengths = strengths
-        return writeStateLocked(state)
-    }
+    public func commit() -> Bool { finish(committed: true) }
 
-    /// Full rollback helper retained for callers without a strength reservation.
     @discardableResult
-    public func release(_ eventID: String) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard let fd = acquireCrossProcessLockLocked() else { return false }
-        defer { releaseCrossProcessLock(fd) }
-        var state = readStateLocked()
-        state.presentedEventIDs.removeAll { $0 == eventID }
-        state.strengths?.removeValue(forKey: eventID)
-        return writeStateLocked(state)
+    public func rollback() -> Bool { finish(committed: false) }
+
+    deinit {
+        _ = finish(committed: false)
     }
 }
 
@@ -446,18 +503,11 @@ public final class MemoryFuseAppCoordinator {
         return notice
     }
 
-    /// Reserve the optional system delivery only after the adapter verified actual eligibility.
-    /// Returns the previous strength for rollback, or nil when already delivered/upgraded.
-    public func reserveSystemNotice(_ notice: MemoryFuseFaultNotice) -> Int? {
-        ledger.reserve(notice.eventID, strength: notice.isConfirmedFuseError ? 2 : 1)
-    }
-
-    /// Roll back a reservation when the platform rejects submission, so later reconciliation can
-    /// retry without turning dedupe into permanent notice loss.
-    @discardableResult
-    public func rollbackSystemNotice(_ notice: MemoryFuseFaultNotice, strength: Int, previousStrength: Int) -> Bool {
-        ledger.rollback(notice.eventID, strength: strength,
-                        previousStrength: previousStrength)
+    /// Begin the optional system delivery only after the adapter verified actual eligibility.
+    /// The returned reservation orders the platform `add` completion across App/extension and
+    /// must be committed or rolled back by the caller.
+    public func reserveSystemNotice(_ notice: MemoryFuseFaultNotice) -> MemoryFuseNoticeReservation? {
+        ledger.beginReservation(notice.eventID, strength: notice.isConfirmedFuseError ? 2 : 1)
     }
 
     /// Only the explicit in-App recovery button calls this. It prepares the token and invokes the

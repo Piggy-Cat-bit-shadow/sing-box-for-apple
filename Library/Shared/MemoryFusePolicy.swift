@@ -103,8 +103,10 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
     private var lockURL: URL { directory.appendingPathComponent(MemoryFusePolicy.lockFileName) }
     /// A terminal fuse may never wait indefinitely for an App-side lock holder. The normal write
     /// completes in well under this bound; a contended write returns promptly and is retried off
-    /// the cancel path so the hard disconnect still proceeds. Callers can keep Files open while
-    /// locked after first unlock, so the protection class permits that access mode.
+    /// the cancel path so the hard disconnect still proceeds. The 50 ms budget bounds local and
+    /// file lock acquisition together; synchronous JSON read/write filesystem latency is separate
+    /// and has no real-time bound. Callers can keep Files open while locked after first unlock,
+    /// so the protection class permits that access mode.
     private static let terminalRecordLockTimeout: TimeInterval = 0.05
 
     private func withLock<T>(timeout: TimeInterval? = nil, _ body: () throws -> T) throws -> T {
@@ -130,12 +132,17 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
                 guard remaining > 0 else { throw MemoryFuseStoreError.ioFailure }
                 let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(max(0, remaining) * 1_000_000_000)
                 while true {
+                    // Every retry, including EINTR, is bounded by the same lock-wait
+                    // deadline. Filesystem I/O below is accounted separately and is
+                    // not covered by this 50 ms lock-acquisition budget.
+                    guard DispatchTime.now().uptimeNanoseconds < deadline else {
+                        throw MemoryFuseStoreError.ioFailure
+                    }
                     if flock(fd, LOCK_EX | LOCK_NB) == 0 {
                         locked = true
                         break
                     }
-                    if errno == EINTR { continue }
-                    if (errno == EWOULDBLOCK || errno == EAGAIN), DispatchTime.now().uptimeNanoseconds < deadline {
+                    if errno == EINTR || errno == EWOULDBLOCK || errno == EAGAIN {
                         usleep(1_000)
                         continue
                     }

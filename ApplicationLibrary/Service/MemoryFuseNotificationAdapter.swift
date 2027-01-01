@@ -4,6 +4,13 @@
     import UIKit
     import UserNotifications
 
+    /// One serial submission lane inside the containing App. The reservation owns a cross-process
+    /// file lock through the platform add completion, so neither this process nor the extension
+    /// can complete an older-strength notice after a newer one.
+    private let memoryFuseNotificationSubmissionQueue = DispatchQueue(
+        label: "top.jiejie12131.jiejiebox.app-memory-fuse-notice", qos: .userInitiated
+    )
+
     /// iOS adapter for the memory-fuse App policy. It is intentionally not a singleton;
     /// ApplicationDelegate remains the single system notification delegate and forwards
     /// memory-fuse presentation decisions here.
@@ -84,31 +91,43 @@
         }
 
         /// Notification delivery is optional. Refresh actual Apple authorization BEFORE claiming
-        /// the cross-process ledger reservation. A rejected submission rolls the reservation back
-        /// so a later reconciliation can retry. Denial never suppresses the in-App fault state.
+        /// the cross-process submission reservation. Reservation, add completion, commit and
+        /// rollback run on a private serial queue, never on the MainActor or in a synchronous Go
+        /// callback. A rejected submission rolls back only pending state so retry remains possible.
         @discardableResult
         public func deliver(_ notice: MemoryFuseFaultNotice,
-                            reserve: (Int) -> Int?,
-                            rollback: (Int, Int) -> Bool) async -> Bool
+                            ledger: MemoryFuseNoticeLedger) async -> Bool
         {
             await refreshAuthorization()
             guard policy.canDeliverSystemNotice else { return false }
             let strength = notice.isConfirmedFuseError ? 2 : 1
-            guard let previousStrength = reserve(strength) else { return true }
-            let content = UNMutableNotificationContent()
-            content.title = notice.title
-            content.body = notice.appMessage
-            content.sound = policy.presentationOptions.sound ? .default : nil
-            content.userInfo = ["memoryFuseEventID": notice.eventID]
-            let request = UNNotificationRequest(identifier: "memory-fuse-\(notice.eventID)", content: content, trigger: nil)
-            do {
-                try await center.add(request)
-                return true
-            } catch {
-                _ = rollback(strength, previousStrength)
-                // The in-App notice and manual recovery path remain available.
-                NSLog("[JiejieBox] memory-fuse notification delivery failed: \(error.localizedDescription)")
-                return false
+            let sound = policy.presentationOptions.sound
+            return await withCheckedContinuation { continuation in
+                memoryFuseNotificationSubmissionQueue.async {
+                    guard let reservation = ledger.beginReservation(notice.eventID, strength: strength) else {
+                        continuation.resume(returning: true)
+                        return
+                    }
+                    let content = UNMutableNotificationContent()
+                    content.title = notice.title
+                    content.body = notice.appMessage
+                    content.sound = sound ? .default : nil
+                    content.userInfo = ["memoryFuseEventID": notice.eventID]
+                    let request = UNNotificationRequest(
+                        identifier: "memory-fuse-\(notice.eventID)", content: content, trigger: nil
+                    )
+                    UNUserNotificationCenter.current().add(request) { error in
+                        if let error {
+                            _ = reservation.rollback()
+                            // The in-App notice and manual recovery path remain available.
+                            NSLog("[JiejieBox] memory-fuse notification delivery failed: \(error.localizedDescription)")
+                            continuation.resume(returning: false)
+                        } else {
+                            _ = reservation.commit()
+                            continuation.resume(returning: true)
+                        }
+                    }
+                }
             }
         }
 

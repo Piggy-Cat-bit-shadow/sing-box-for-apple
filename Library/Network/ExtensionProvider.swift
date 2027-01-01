@@ -1629,6 +1629,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 // wake the App immediately on disconnect; an armed record without terminal
                 // metadata would be misclassified as an unconfirmed abnormal exit.
                 var terminalEventID: String?
+                var retrySessionID: String?
                 if let memoryFuseSessionID = claim.protectionSessionID {
                     terminalEventID = memoryFuseProtection.recordTerminalFuse(
                         sessionID: memoryFuseSessionID,
@@ -1637,16 +1638,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                     )
                     if terminalEventID == nil {
                         Self.logger.error("memory-fuse terminal metadata could not be persisted; fail-closed protection remains armed")
-                        // The synchronous attempt is bounded (50 ms total including the
-                        // local lock). Never hold cancelTunnelWithError behind retries or
-                        // any notice-ledger lock: the off-callback queue retries persistence
-                        // and then submits/upgrades the same session-stable notice.
-                        Self.enqueueMemoryFuseRetry(
-                            store: memoryFuseProtection,
-                            sessionID: memoryFuseSessionID,
-                            generation: claim.generation,
-                            footprintBytes: claim.footprintBytes
-                        )
+                        retrySessionID = memoryFuseSessionID
                     }
                 }
                 if claim.cancelEstablishedTunnel {
@@ -1654,7 +1646,16 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 }
                 // Silence the unrelated TUN path and prevent late start-success publication.
                 _ = tunnelFailureGate.beginStop()
-                if terminalEventID != nil, let memoryFuseSessionID = claim.protectionSessionID {
+                // Retry/notice work is dispatched only AFTER cancel and beginStop. The
+                // synchronous path never waits on a notice-ledger or retry completion.
+                if let retrySessionID {
+                    Self.enqueueMemoryFuseRetry(
+                        store: memoryFuseProtection,
+                        sessionID: retrySessionID,
+                        generation: claim.generation,
+                        footprintBytes: claim.footprintBytes
+                    )
+                } else if terminalEventID != nil, let memoryFuseSessionID = claim.protectionSessionID {
                     Self.memoryFuseNoticeQueue.async {
                         Self.scheduleMemoryFuseSystemNotice(
                             sessionID: memoryFuseSessionID, footprintBytes: claim.footprintBytes
@@ -1707,7 +1708,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             guard MemoryFuseNotificationOptInStore().read().allowsExtensionNotice else { return }
             let ledger = MemoryFuseNoticeLedger(directory: FilePath.sharedDirectory)
             let eventID = MemoryFuseSystemNoticeText.notificationKey(sessionID: sessionID)
-            guard let previousStrength = ledger.reserve(eventID, strength: 2) else { return }
+            guard let reservation = ledger.beginReservation(eventID, strength: 2) else { return }
             let content = UNMutableNotificationContent()
             content.title = MemoryFuseSystemNoticeText.fuseTitle
             content.body = MemoryFuseSystemNoticeText.fuseBody(footprintBytes: footprintBytes)
@@ -1720,10 +1721,12 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             )
             UNUserNotificationCenter.current().add(request) { error in
                 if let error {
-                    // A rejected submission must not poison the dedupe ledger. Release the
-                    // reservation so a later App/extension reconciliation can try again.
-                    _ = ledger.rollback(eventID, strength: 2, previousStrength: previousStrength)
+                    // A rejected submission rolls back only the pending reservation; the prior
+                    // committed strength remains, so a later reconciliation can retry safely.
+                    _ = reservation.rollback()
                     Self.logger.error("memory-fuse immediate notice submission failed: \(error.localizedDescription, privacy: .public)")
+                } else {
+                    _ = reservation.commit()
                 }
             }
         }

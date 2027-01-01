@@ -23,6 +23,7 @@
 
         private let store = MemoryFuseProtectionStore()
         private let coordinator: MemoryFuseAppCoordinator
+        private let noticeLedger: MemoryFuseNoticeLedger
         private let adapter = MemoryFuseNotificationAdapter()
         private let notificationOptIn = MemoryFuseNotificationOptInStore()
         private var observers: [NSObjectProtocol] = []
@@ -35,9 +36,11 @@
         private static let purposeDefaultsKey = "JiejieBox.MemoryFuse.notificationsPurposeAccepted"
 
         private init() {
+            let ledger = MemoryFuseNoticeLedger(directory: FilePath.sharedDirectory)
+            noticeLedger = ledger
             coordinator = MemoryFuseAppCoordinator(
                 store: store,
-                ledger: MemoryFuseNoticeLedger(directory: FilePath.sharedDirectory)
+                ledger: ledger
             )
         }
 
@@ -203,14 +206,7 @@
                 // above is already published and independent from optional delivery.
                 _ = await adapter.deliver(
                     deliverableNotice,
-                    reserve: { [coordinator] _ in coordinator.reserveSystemNotice(deliverableNotice) },
-                    rollback: { [coordinator] strength, previous in
-                        coordinator.rollbackSystemNotice(
-                            deliverableNotice,
-                            strength: strength,
-                            previousStrength: previous
-                        )
-                    }
+                    ledger: noticeLedger
                 )
             }
         }
