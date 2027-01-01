@@ -114,7 +114,7 @@
                     content.sound = sound ? .default : nil
                     content.userInfo = ["memoryFuseEventID": notice.eventID]
                     let request = UNNotificationRequest(
-                        identifier: "memory-fuse-\(notice.eventID)", content: content, trigger: nil
+                        identifier: notice.eventID, content: content, trigger: nil
                     )
                     UNUserNotificationCenter.current().add(request) { error in
                         if let error {

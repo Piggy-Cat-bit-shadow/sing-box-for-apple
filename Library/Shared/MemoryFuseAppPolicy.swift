@@ -1,4 +1,5 @@
 import Foundation
+import Dispatch
 #if canImport(Darwin)
     import Darwin
 #endif
@@ -196,7 +197,10 @@ public final class MemoryFuseNoticeLedger: @unchecked Sendable {
     private let lockURL: URL
     private let submissionURL: URL
     private let fileManager: FileManager
-    private let lock = NSLock()
+    /// Cross-thread lease gate: wait in beginReservation, signal from the platform add
+    /// completion on possibly another thread. DispatchSemaphore is explicitly thread-agnostic,
+    /// unlike NSLock which must be unlocked by its acquiring thread.
+    private let submissionGate = DispatchSemaphore(value: 1)
 
     public init(directory: URL = FilePath.sharedDirectory, fileManager: FileManager = .default) {
         self.directory = directory
@@ -266,16 +270,16 @@ public final class MemoryFuseNoticeLedger: @unchecked Sendable {
     /// the returned reservation with commit (platform accepted) or rollback (submission failed).
     public func beginReservation(_ eventID: String, strength: Int) -> MemoryFuseNoticeReservation? {
         let wanted = max(1, strength)
-        lock.lock()
-        guard let submissionFD = openLock(submissionURL) else { lock.unlock(); return nil }
+        submissionGate.wait()
+        guard let submissionFD = openLock(submissionURL) else { submissionGate.signal(); return nil }
         guard let stateFD = openLock(lockURL) else {
-            closeLock(submissionFD); lock.unlock(); return nil
+            closeLock(submissionFD); submissionGate.signal(); return nil
         }
         var state = readStateLocked()
         let delivered = deliveredStrengths(state)
         let previous = delivered[eventID] ?? 0
         if previous >= wanted {
-            closeLock(stateFD); closeLock(submissionFD); lock.unlock(); return nil
+            closeLock(stateFD); closeLock(submissionFD); submissionGate.signal(); return nil
         }
         let token = UUID().uuidString
         state.strengths = delivered
@@ -284,7 +288,7 @@ public final class MemoryFuseNoticeLedger: @unchecked Sendable {
         state.pendingStrength = wanted
         let wrote = writeStateLocked(state)
         closeLock(stateFD)
-        guard wrote else { closeLock(submissionFD); lock.unlock(); return nil }
+        guard wrote else { closeLock(submissionFD); submissionGate.signal(); return nil }
         return MemoryFuseNoticeReservation(
             ledger: self, eventID: eventID, strength: wanted, token: token,
             submissionFD: submissionFD, previousStrength: previous
@@ -292,17 +296,17 @@ public final class MemoryFuseNoticeLedger: @unchecked Sendable {
     }
 
     fileprivate func finish(_ reservation: MemoryFuseNoticeReservation, committed: Bool) -> Bool {
-        // The successful reservation owns the ledger's local lock from beginReservation until
-        // this method releases it; finish itself never reacquires that lock.
+        // The successful reservation owns submissionGate from beginReservation until this
+        // method signals it. Signaling from the add completion's thread is intentional.
         guard let stateFD = openLock(lockURL) else {
-            closeLock(reservation.submissionFD); lock.unlock(); return false
+            closeLock(reservation.submissionFD); submissionGate.signal(); return false
         }
         var state = readStateLocked()
         guard state.pendingToken == reservation.token,
               state.pendingEventID == reservation.eventID,
               state.pendingStrength == reservation.strength
         else {
-            closeLock(stateFD); closeLock(reservation.submissionFD); lock.unlock(); return false
+            closeLock(stateFD); closeLock(reservation.submissionFD); submissionGate.signal(); return false
         }
         var delivered = deliveredStrengths(state)
         if committed, reservation.strength > (delivered[reservation.eventID] ?? 0) {
@@ -322,7 +326,7 @@ public final class MemoryFuseNoticeLedger: @unchecked Sendable {
         let wrote = writeStateLocked(state)
         closeLock(stateFD)
         closeLock(reservation.submissionFD)
-        lock.unlock()
+        submissionGate.signal()
         return wrote
     }
 }

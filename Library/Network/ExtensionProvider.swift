@@ -1715,7 +1715,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             content.sound = .default
             content.userInfo = ["memoryFuseEventID": eventID]
             let request = UNNotificationRequest(
-                identifier: "memory-fuse-\(eventID)",
+                identifier: eventID,
                 content: content,
                 trigger: nil
             )
