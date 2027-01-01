@@ -39,8 +39,8 @@ class ApplicationDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCe
             ),
         ])
         notificationCenter.delegate = self
-        // Staged memory-fuse App lifecycle: bootstrap is a no-op until the feature switch is
-        // enabled by a reviewed integration commit. Notification delegate remains self.
+        // Memory-fuse App lifecycle: bootstrap registers durable recovery/notification state;
+        // the single notification delegate remains this ApplicationDelegate.
         Task { @MainActor in
             await MemoryFuseAppIntegration.shared.bootstrap()
         }

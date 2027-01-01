@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+    import Darwin
+#endif
 
 /// App-facing state for the iOS memory-fuse feature. Pure Foundation so host tests can exercise
 /// permission, dedupe and recovery decisions without UserNotifications or NetworkExtension.
@@ -106,6 +109,25 @@ public struct MemoryFuseFaultNotice: Equatable, Sendable {
     public let isConfirmedFuseError: Bool
 }
 
+/// The one user-facing wording shared by the extension's immediate local notification and the
+/// App's durable reconciliation, so the same fuse event cannot describe two different causes.
+public enum MemoryFuseSystemNoticeText {
+    public static let fuseTitle = "VPN stopped to protect memory"
+    public static let unconfirmedTitle = "VPN did not finish shutting down"
+    public static let directTrafficWarning =
+        "The VPN is disconnected. Traffic may go directly to the internet until you reconnect."
+
+    public static func fuseBody(footprintBytes: UInt64?) -> String {
+        let detail: String
+        if let bytes = footprintBytes, bytes > 0 {
+            detail = "JiejieBox stopped the VPN after physical memory use reached its safety limit (\(bytes / (1024 * 1024)) MiB). Automatic reconnect stays paused until you choose Reconnect manually."
+        } else {
+            detail = "JiejieBox stopped the VPN at its memory safety limit. Automatic reconnect stays paused until you choose Reconnect manually."
+        }
+        return detail + "\n\n" + directTrafficWarning
+    }
+}
+
 /// App-internal fault presentation is always available. System-notification eligibility is applied
 /// separately by the caller through MemoryFuseNotificationPolicy; denial never suppresses appMessage.
 public struct MemoryFuseAppReconciler {
@@ -144,23 +166,19 @@ public struct MemoryFuseAppReconciler {
             // is conservatively treated as abnormal, but never fabricated as a memory fuse event.
             eventID = "unconfirmed-end:\(protection?.sessionID ?? "no-session")"
         }
-        let title = confirmedFuse ? "VPN stopped to protect memory" : "VPN did not finish shutting down"
-        var detail: String
-        if confirmedFuse, let bytes = protection?.fuseFootprintBytes, bytes > 0 {
-            let mib = bytes / (1024 * 1024)
-            detail = "JiejieBox stopped the VPN after physical memory use reached its safety limit (\(mib) MiB). Automatic reconnect stays paused until you choose Reconnect manually."
-        } else if confirmedFuse {
-            detail = "JiejieBox stopped the VPN at its memory safety limit. Automatic reconnect stays paused until you choose Reconnect manually."
+        let title = confirmedFuse ? MemoryFuseSystemNoticeText.fuseTitle : MemoryFuseSystemNoticeText.unconfirmedTitle
+        let body: String
+        if confirmedFuse {
+            body = MemoryFuseSystemNoticeText.fuseBody(footprintBytes: protection?.fuseFootprintBytes)
         } else {
-            detail = "The last VPN session ended without a confirmed normal stop. Automatic reconnect stays paused until you choose Reconnect manually."
+            body = "The last VPN session ended without a confirmed normal stop. Automatic reconnect stays paused until you choose Reconnect manually.\n\n" + MemoryFuseSystemNoticeText.directTrafficWarning
         }
-        let warning = "The VPN is disconnected. Traffic may go directly to the internet until you reconnect."
         return MemoryFuseFaultNotice(
             eventID: eventID,
             sessionID: protection?.sessionID,
             title: title,
-            appMessage: detail + "\n\n" + warning,
-            directTrafficWarning: warning,
+            appMessage: body,
+            directTrafficWarning: MemoryFuseSystemNoticeText.directTrafficWarning,
             canReconnectManually: true,
             isConfirmedFuseError: confirmedFuse
         )
@@ -171,11 +189,13 @@ public struct MemoryFuseAppReconciler {
 /// repeated notifications, foreground/status reconciliation and cold launches cannot duplicate it.
 public final class MemoryFuseNoticeLedger: @unchecked Sendable {
     private let url: URL
+    private let lockURL: URL
     private let fileManager: FileManager
     private let lock = NSLock()
 
     public init(directory: URL = FilePath.sharedDirectory, fileManager: FileManager = .default) {
         url = directory.appendingPathComponent("memory_fuse_notice_ledger.json")
+        lockURL = directory.appendingPathComponent("memory_fuse_notice_ledger.lock")
         self.fileManager = fileManager
     }
 
@@ -183,6 +203,21 @@ public final class MemoryFuseNoticeLedger: @unchecked Sendable {
 
     public func claim(_ eventID: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        guard (try? fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil
+        else { return false }
+        #if canImport(Darwin)
+            // The containing App and the Network Extension are different processes. Only the
+            // winner of this cross-process claim may submit a system notice for the event.
+            let fd = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+            guard fd >= 0 else { return false }
+            defer {
+                _ = flock(fd, LOCK_UN)
+                _ = close(fd)
+            }
+            while flock(fd, LOCK_EX) != 0 {
+                if errno != EINTR { return false }
+            }
+        #endif
         var state = State(presentedEventIDs: [])
         if let data = try? Data(contentsOf: url), let decoded = try? JSONDecoder().decode(State.self, from: data) {
             state = decoded
@@ -192,9 +227,49 @@ public final class MemoryFuseNoticeLedger: @unchecked Sendable {
         // Keep a small recent set; events are unique, so old IDs cannot recur legitimately.
         if state.presentedEventIDs.count > 32 { state.presentedEventIDs.removeFirst(state.presentedEventIDs.count - 32) }
         guard let data = try? JSONEncoder().encode(state) else { return false }
-        try? fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard (try? data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])) != nil else { return false }
         return true
+    }
+}
+
+/// Small App-Group opt-in record readable by the extension. Notification authorization itself
+/// remains owned by Apple; this only records the user's explicit enable/purpose decision so the
+/// extension may submit an immediate local notice while the containing App is suspended.
+public struct MemoryFuseNotificationOptIn: Codable, Equatable, Sendable {
+    public var userEnabled: Bool
+    public var purposeAccepted: Bool
+
+    public static let disabled = MemoryFuseNotificationOptIn(userEnabled: false, purposeAccepted: false)
+    public var allowsExtensionNotice: Bool { userEnabled && purposeAccepted }
+}
+
+public final class MemoryFuseNotificationOptInStore: @unchecked Sendable {
+    private let url: URL
+    private let fileManager: FileManager
+    private let lock = NSLock()
+
+    public init(directory: URL = FilePath.sharedDirectory, fileManager: FileManager = .default) {
+        url = directory.appendingPathComponent("memory_fuse_notification_opt_in.json")
+        self.fileManager = fileManager
+    }
+
+    @discardableResult
+    public func save(enabled: Bool, purposeAccepted: Bool) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let value = MemoryFuseNotificationOptIn(userEnabled: enabled, purposeAccepted: purposeAccepted)
+        guard let data = try? JSONEncoder().encode(value),
+              (try? fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil,
+              (try? data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])) != nil
+        else { return false }
+        return true
+    }
+
+    public func read() -> MemoryFuseNotificationOptIn {
+        lock.lock(); defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: url),
+              let value = try? JSONDecoder().decode(MemoryFuseNotificationOptIn.self, from: data)
+        else { return .disabled }
+        return value
     }
 }
 
@@ -213,7 +288,7 @@ public enum MemoryFuseUserNotice {
     public static let temporaryDirectTraffic =
         "While protection is active the VPN is disconnected, so network traffic may go directly to the internet. JiejieBox does not claim to block traffic in this state."
     public static let notificationPurpose =
-        "Enable notifications only if you want JiejieBox to tell you while it is in the foreground when the VPN stops for a memory-fuse or unconfirmed-end safety recovery. Notifications are optional; the in-app fault message and manual Reconnect action remain available if you deny permission."
+        "Enable notifications only if you want JiejieBox to tell you when the VPN stops for a memory-fuse or unconfirmed-end safety recovery, including while the app is not open. Notifications are optional; the in-app fault message and manual Reconnect action remain available if you deny permission."
 }
 
 /// Pure orchestration used by the App adapter. It has no singleton and performs no I/O beyond the

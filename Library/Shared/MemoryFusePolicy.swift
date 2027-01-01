@@ -217,20 +217,28 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
 
     /// Called by the extension exactly once when the allocated terminal error wins. It never
     /// clears protection. Existing armed protection is left intact even if metadata write fails.
-    public func recordTerminalFuse(sessionID: String, generation: Int64, footprintBytes: UInt64) {
-        _ = try? withLock {
-            guard var record = try readRecord(), record.sessionID == sessionID else { return }
-            let event = UUID().uuidString
-            record.protectionActive = true
-            record.manualRecoveryRequired = true
-            record.fuseEventID = event
-            record.fuseSessionID = sessionID
-            record.fuseGeneration = generation
-            record.fuseFootprintBytes = footprintBytes
-            record.fuseAtMilliseconds = now()
-            record.pendingRecoveryToken = nil
-            record.pendingRecoveryExpiresAtMilliseconds = nil
-            try writeRecord(record)
+    /// Returns the durable event ID only after the record is on disk; the terminal cancel must
+    /// happen after this write so the App cannot observe an armed record without its fuse cause.
+    @discardableResult
+    public func recordTerminalFuse(sessionID: String, generation: Int64, footprintBytes: UInt64) -> String? {
+        do {
+            return try withLock {
+                guard var record = try readRecord(), record.sessionID == sessionID else { return nil }
+                let event = UUID().uuidString
+                record.protectionActive = true
+                record.manualRecoveryRequired = true
+                record.fuseEventID = event
+                record.fuseSessionID = sessionID
+                record.fuseGeneration = generation
+                record.fuseFootprintBytes = footprintBytes
+                record.fuseAtMilliseconds = now()
+                record.pendingRecoveryToken = nil
+                record.pendingRecoveryExpiresAtMilliseconds = nil
+                try writeRecord(record)
+                return event
+            }
+        } catch {
+            return nil
         }
     }
 
@@ -308,8 +316,9 @@ public final class MemoryFuseReporter: @unchecked Sendable {
     /// Fixed numeric callback. It performs no logging, snapshot, allocation beyond the closure
     /// call, or notification authorization; the provider gate below owns the one terminal call.
     /// REV6/r227 unified delivery: true acknowledges a terminal event accepted into the host gate;
-    /// false tells Go that a suspended/retained attempt must keep its one event pending and retry
-    /// only after the same published tunnel is rebound. Replacement/stop never retries it.
+    /// false tells Go that a rejected callback must retain its one event for an explicit
+    /// reannouncement of the same published tunnel. Apply itself never suspends this reporter;
+    /// replacement/stop never retries the old event.
     public func reportIOSMemoryFuse(_ generation: Int64, _ footprintBytes: Int64) -> Bool {
         sink(session, generation, footprintBytes > 0 ? UInt64(footprintBytes) : 0)
     }

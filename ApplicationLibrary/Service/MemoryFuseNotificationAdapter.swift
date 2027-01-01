@@ -4,8 +4,9 @@
     import UIKit
     import UserNotifications
 
-    /// iOS adapter for the memory-fuse App policy. It is intentionally not a singleton and
-    /// is not installed as the App delegate until the notification UI integration lands.
+    /// iOS adapter for the memory-fuse App policy. It is intentionally not a singleton;
+    /// ApplicationDelegate remains the single system notification delegate and forwards
+    /// memory-fuse presentation decisions here.
     @MainActor
     public final class MemoryFuseNotificationAdapter: NSObject, UNUserNotificationCenterDelegate {
         private let center: UNUserNotificationCenter

@@ -24,6 +24,7 @@
         private let store = MemoryFuseProtectionStore()
         private let coordinator: MemoryFuseAppCoordinator
         private let adapter = MemoryFuseNotificationAdapter()
+        private let notificationOptIn = MemoryFuseNotificationOptInStore()
         private var observers: [NSObjectProtocol] = []
         private var bootstrapped = false
         // Strongly retain the selected product profile loaded from NETunnelProviderManager. The
@@ -70,6 +71,7 @@
             let defaults = UserDefaults.standard
             notificationsEnabled = defaults.bool(forKey: Self.enabledDefaultsKey)
             purposeAccepted = defaults.bool(forKey: Self.purposeDefaultsKey)
+            _ = notificationOptIn.save(enabled: notificationsEnabled, purposeAccepted: purposeAccepted)
             coordinator.updateNotificationPurposeAccepted(purposeAccepted)
             adapter.restoreUserChoice(enabled: notificationsEnabled, purposeAccepted: purposeAccepted)
             registerObserversIfNeeded()
@@ -105,6 +107,7 @@
             guard isAvailable else { return }
             purposeAccepted = accepted
             UserDefaults.standard.set(accepted, forKey: Self.purposeDefaultsKey)
+            _ = notificationOptIn.save(enabled: notificationsEnabled, purposeAccepted: accepted)
             coordinator.updateNotificationPurposeAccepted(accepted)
             adapter.updatePurposeAccepted(accepted)
             if !accepted {
@@ -122,6 +125,7 @@
             }
             notificationsEnabled = enabled
             UserDefaults.standard.set(enabled, forKey: Self.enabledDefaultsKey)
+            _ = notificationOptIn.save(enabled: enabled, purposeAccepted: purposeAccepted)
             coordinator.updateNotificationPurposeAccepted(purposeAccepted)
             _ = coordinator.userSetNotificationsEnabled(enabled)
             adapter.updatePurposeAccepted(purposeAccepted)

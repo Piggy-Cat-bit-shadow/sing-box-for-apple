@@ -3,6 +3,7 @@ import Libbox
 import NetworkExtension
 import os.log
 #if os(iOS)
+    import UserNotifications
     import WidgetKit
 #endif
 #if os(macOS)
@@ -1617,22 +1618,27 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 footprintBytes: footprintBytes
             ) {
                 let error = MemoryFusePolicy.terminalError()
+                // Persist the fuse cause BEFORE cancelling the tunnel. The status observer may
+                // wake the App immediately on disconnect; an armed record without terminal
+                // metadata would be misclassified as an unconfirmed abnormal exit.
+                var terminalEventID: String?
+                if let memoryFuseSessionID = claim.protectionSessionID {
+                    terminalEventID = memoryFuseProtection.recordTerminalFuse(
+                        sessionID: memoryFuseSessionID,
+                        generation: claim.generation,
+                        footprintBytes: claim.footprintBytes
+                    )
+                    if terminalEventID == nil {
+                        Self.logger.error("memory-fuse terminal metadata could not be persisted; fail-closed protection remains armed")
+                    }
+                }
                 if claim.cancelEstablishedTunnel {
                     cancelTunnelWithError(error)
                 }
                 // Silence the unrelated TUN path and prevent late start-success publication.
                 _ = tunnelFailureGate.beginStop()
-                if let memoryFuseSessionID = claim.protectionSessionID {
-                    let store = memoryFuseProtection
-                    let claimedGeneration = claim.generation
-                    let claimedFootprint = claim.footprintBytes
-                    DispatchQueue.global(qos: .utility).async {
-                        store.recordTerminalFuse(
-                            sessionID: memoryFuseSessionID,
-                            generation: claimedGeneration,
-                            footprintBytes: claimedFootprint
-                        )
-                    }
+                if let terminalEventID {
+                    scheduleMemoryFuseSystemNotice(eventID: terminalEventID, footprintBytes: claim.footprintBytes)
                 }
                 return true
             }
@@ -1643,6 +1649,31 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 generation: generation,
                 footprintBytes: footprintBytes
             )
+        }
+
+        /// Submit the optional system notice from the still-running extension. The App may be
+        /// suspended when the tunnel is cancelled, so waiting for App foreground/status
+        /// reconciliation is not a notification delivery path. The shared opt-in plus the
+        /// cross-process notice-ledger claim ensure only one process submits this event.
+        private func scheduleMemoryFuseSystemNotice(eventID: String, footprintBytes: UInt64) {
+            guard MemoryFuseNotificationOptInStore().read().allowsExtensionNotice else { return }
+            let ledger = MemoryFuseNoticeLedger(directory: FilePath.sharedDirectory)
+            guard ledger.claim(eventID) else { return }
+            let content = UNMutableNotificationContent()
+            content.title = MemoryFuseSystemNoticeText.fuseTitle
+            content.body = MemoryFuseSystemNoticeText.fuseBody(footprintBytes: footprintBytes)
+            content.sound = .default
+            content.userInfo = ["memoryFuseEventID": eventID]
+            let request = UNNotificationRequest(
+                identifier: "memory-fuse-\(eventID)",
+                content: content,
+                trigger: nil
+            )
+            UNUserNotificationCenter.current().add(request) { error in
+                if let error {
+                    Self.logger.error("memory-fuse immediate notice submission failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
         }
     #endif
 
