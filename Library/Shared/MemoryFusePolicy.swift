@@ -108,7 +108,12 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
     private static let terminalRecordLockTimeout: TimeInterval = 0.05
 
     private func withLock<T>(timeout: TimeInterval? = nil, _ body: () throws -> T) throws -> T {
-        localLock.lock()
+        let localDeadline: Date? = timeout.map { Date().addingTimeInterval(max(0, $0)) }
+        if let localDeadline {
+            guard localLock.lock(before: localDeadline) else { throw MemoryFuseStoreError.ioFailure }
+        } else {
+            localLock.lock()
+        }
         defer { localLock.unlock() }
         guard confirmedSharedContainer else { throw MemoryFuseStoreError.ioFailure }
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -120,9 +125,10 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
                 if locked { _ = flock(fd, LOCK_UN) }
                 _ = close(fd)
             }
-            if let timeout {
-                let bounded = max(0, timeout)
-                let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(bounded * 1_000_000_000)
+            if let localDeadline {
+                let remaining = localDeadline.timeIntervalSinceNow
+                guard remaining > 0 else { throw MemoryFuseStoreError.ioFailure }
+                let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(max(0, remaining) * 1_000_000_000)
                 while true {
                     if flock(fd, LOCK_EX | LOCK_NB) == 0 {
                         locked = true

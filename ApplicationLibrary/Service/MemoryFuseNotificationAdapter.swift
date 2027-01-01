@@ -88,11 +88,13 @@
         /// so a later reconciliation can retry. Denial never suppresses the in-App fault state.
         @discardableResult
         public func deliver(_ notice: MemoryFuseFaultNotice,
-                            claim: () -> Bool, release: () -> Void) async -> Bool
+                            reserve: (Int) -> Int?,
+                            rollback: (Int, Int) -> Bool) async -> Bool
         {
             await refreshAuthorization()
             guard policy.canDeliverSystemNotice else { return false }
-            guard claim() else { return true }
+            let strength = notice.isConfirmedFuseError ? 2 : 1
+            guard let previousStrength = reserve(strength) else { return true }
             let content = UNMutableNotificationContent()
             content.title = notice.title
             content.body = notice.appMessage
@@ -103,7 +105,7 @@
                 try await center.add(request)
                 return true
             } catch {
-                release()
+                _ = rollback(strength, previousStrength)
                 // The in-App notice and manual recovery path remain available.
                 NSLog("[JiejieBox] memory-fuse notification delivery failed: \(error.localizedDescription)")
                 return false

@@ -203,8 +203,14 @@
                 // above is already published and independent from optional delivery.
                 _ = await adapter.deliver(
                     deliverableNotice,
-                    claim: { [coordinator] in coordinator.claimSystemNotice(deliverableNotice) },
-                    release: { [coordinator] in coordinator.releaseSystemNotice(deliverableNotice) }
+                    reserve: { [coordinator] _ in coordinator.reserveSystemNotice(deliverableNotice) },
+                    rollback: { [coordinator] strength, previous in
+                        coordinator.rollbackSystemNotice(
+                            deliverableNotice,
+                            strength: strength,
+                            previousStrength: previous
+                        )
+                    }
                 )
             }
         }

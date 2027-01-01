@@ -12,6 +12,13 @@ import os.log
 
 open class ExtensionProvider: NEPacketTunnelProvider {
     private static let logger = Logger(category: "ExtensionProvider")
+    #if os(iOS)
+        /// Serial off-callback queue for terminal metadata retries and notice-ledger
+        /// reservations. The synchronous Go terminal callback never waits on either lock.
+        private static let memoryFuseNoticeQueue = DispatchQueue(
+            label: "top.jiejie12131.jiejiebox.memory-fuse-notice", qos: .userInitiated
+        )
+    #endif
 
     private let stateLock = NSLock()
     private var storedCommandServer: CommandServer?
@@ -1607,9 +1614,9 @@ open class ExtensionProvider: NEPacketTunnelProvider {
         }
 
         /// Independent optional memory-fuse terminal path. The gate atomically captures session,
-        /// protection ID and cancel decision. The established-tunnel cancel is issued first; the
-        /// already-armed durable record supplies fail-closed protection, so optional metadata
-        /// JSON/file-lock work is dispatched off this synchronous Go callback and off the hot path.
+        /// protection ID and cancel decision. Persistence gets one bounded 50 ms attempt so the
+        /// normal path records the cause before cancel; all retry and notification-ledger work is
+        /// dispatched to a private serial queue, so this synchronous Go callback never waits on it.
         private func handleMemoryFuseReport(session: UInt64, generation: Int64, footprintBytes: UInt64) -> Bool {
             guard MemoryFusePolicy.consumerIntegrationEnabled else { return false }
             if let claim = memoryFuseGate.claimTerminal(
@@ -1630,21 +1637,16 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                     )
                     if terminalEventID == nil {
                         Self.logger.error("memory-fuse terminal metadata could not be persisted; fail-closed protection remains armed")
-                        // The synchronous attempt is deliberately bounded (50 ms): never hold
-                        // cancelTunnelWithError behind a contended App-Group lock. Retry off the
-                        // cancel path; a successful retry also submits the extension notice.
-                        let store = memoryFuseProtection
-                        let claimedGeneration = claim.generation
-                        let claimedFootprint = claim.footprintBytes
-                        let claimedSessionID = memoryFuseSessionID
-                        DispatchQueue.global(qos: .utility).async {
-                            guard let eventID = store.recordTerminalFuse(
-                                sessionID: claimedSessionID,
-                                generation: claimedGeneration,
-                                footprintBytes: claimedFootprint
-                            ) else { return }
-                            Self.scheduleMemoryFuseSystemNotice(eventID: eventID, footprintBytes: claimedFootprint)
-                        }
+                        // The synchronous attempt is bounded (50 ms total including the
+                        // local lock). Never hold cancelTunnelWithError behind retries or
+                        // any notice-ledger lock: the off-callback queue retries persistence
+                        // and then submits/upgrades the same session-stable notice.
+                        Self.enqueueMemoryFuseRetry(
+                            store: memoryFuseProtection,
+                            sessionID: memoryFuseSessionID,
+                            generation: claim.generation,
+                            footprintBytes: claim.footprintBytes
+                        )
                     }
                 }
                 if claim.cancelEstablishedTunnel {
@@ -1652,8 +1654,12 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 }
                 // Silence the unrelated TUN path and prevent late start-success publication.
                 _ = tunnelFailureGate.beginStop()
-                if let terminalEventID {
-                    Self.scheduleMemoryFuseSystemNotice(eventID: terminalEventID, footprintBytes: claim.footprintBytes)
+                if terminalEventID != nil, let memoryFuseSessionID = claim.protectionSessionID {
+                    Self.memoryFuseNoticeQueue.async {
+                        Self.scheduleMemoryFuseSystemNotice(
+                            sessionID: memoryFuseSessionID, footprintBytes: claim.footprintBytes
+                        )
+                    }
                 }
                 return true
             }
@@ -1666,14 +1672,42 @@ open class ExtensionProvider: NEPacketTunnelProvider {
             )
         }
 
-        /// Submit the optional system notice from the still-running extension. The App may be
-        /// suspended when the tunnel is cancelled, so waiting for App foreground/status
-        /// reconciliation is not a notification delivery path. The shared opt-in plus the
-        /// cross-process notice-ledger claim ensure only one process submits this event.
-        private static func scheduleMemoryFuseSystemNotice(eventID: String, footprintBytes: UInt64) {
+        /// Off-callback retry when the first bounded terminal write lost the lock race.
+        /// Multiple bounded attempts are safe: recordTerminalFuse is idempotent only while
+        /// the same session's terminal marker is absent, and the notice is keyed by session.
+        private static func enqueueMemoryFuseRetry(
+            store: MemoryFuseProtectionStore,
+            sessionID: String,
+            generation: Int64,
+            footprintBytes: UInt64
+        ) {
+            memoryFuseNoticeQueue.async {
+                for attempt in 1 ... 8 {
+                    if store.recordTerminalFuse(
+                        sessionID: sessionID, generation: generation, footprintBytes: footprintBytes
+                    ) != nil {
+                        scheduleMemoryFuseSystemNotice(sessionID: sessionID, footprintBytes: footprintBytes)
+                        return
+                    }
+                    Thread.sleep(forTimeInterval: 0.05 * Double(attempt))
+                }
+                Self.logger.error("memory-fuse terminal metadata retry exhausted; armed protection remains fail-closed and notice delivery continues")
+                // The gate already accepted a real fuse and gave us its session ID/footprint.
+                // Deliver the confirmed safety notice even when the metadata retry failed;
+                // the armed durable record still blocks unprotected starts fail-closed.
+                scheduleMemoryFuseSystemNotice(sessionID: sessionID, footprintBytes: footprintBytes)
+            }
+        }
+
+        /// Submit or upgrade the optional system notice from the still-running extension.
+        /// This runs on the private queue, never in Go's synchronous terminal callback. The
+        /// shared opt-in and session-stable cross-process ledger identity allow an earlier
+        /// unconfirmed notice for this session to be upgraded to the confirmed fuse reason.
+        private static func scheduleMemoryFuseSystemNotice(sessionID: String, footprintBytes: UInt64) {
             guard MemoryFuseNotificationOptInStore().read().allowsExtensionNotice else { return }
             let ledger = MemoryFuseNoticeLedger(directory: FilePath.sharedDirectory)
-            guard ledger.claim(eventID) else { return }
+            let eventID = MemoryFuseSystemNoticeText.notificationKey(sessionID: sessionID)
+            guard let previousStrength = ledger.reserve(eventID, strength: 2) else { return }
             let content = UNMutableNotificationContent()
             content.title = MemoryFuseSystemNoticeText.fuseTitle
             content.body = MemoryFuseSystemNoticeText.fuseBody(footprintBytes: footprintBytes)
@@ -1688,7 +1722,7 @@ open class ExtensionProvider: NEPacketTunnelProvider {
                 if let error {
                     // A rejected submission must not poison the dedupe ledger. Release the
                     // reservation so a later App/extension reconciliation can try again.
-                    _ = ledger.release(eventID)
+                    _ = ledger.rollback(eventID, strength: 2, previousStrength: previousStrength)
                     Self.logger.error("memory-fuse immediate notice submission failed: \(error.localizedDescription, privacy: .public)")
                 }
             }
