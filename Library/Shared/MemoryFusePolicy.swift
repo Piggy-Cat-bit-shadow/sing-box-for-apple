@@ -1,4 +1,5 @@
 import Foundation
+import Dispatch
 
 #if canImport(Darwin)
     import Darwin
@@ -100,8 +101,13 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
 
     private var fileURL: URL { directory.appendingPathComponent(MemoryFusePolicy.recordFileName) }
     private var lockURL: URL { directory.appendingPathComponent(MemoryFusePolicy.lockFileName) }
+    /// A terminal fuse may never wait indefinitely for an App-side lock holder. The normal write
+    /// completes in well under this bound; a contended write returns promptly and is retried off
+    /// the cancel path so the hard disconnect still proceeds. Callers can keep Files open while
+    /// locked after first unlock, so the protection class permits that access mode.
+    private static let terminalRecordLockTimeout: TimeInterval = 0.05
 
-    private func withLock<T>(_ body: () throws -> T) throws -> T {
+    private func withLock<T>(timeout: TimeInterval? = nil, _ body: () throws -> T) throws -> T {
         localLock.lock()
         defer { localLock.unlock() }
         guard confirmedSharedContainer else { throw MemoryFuseStoreError.ioFailure }
@@ -109,12 +115,31 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
         #if canImport(Darwin)
             let fd = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
             guard fd >= 0 else { throw MemoryFuseStoreError.ioFailure }
+            var locked = false
             defer {
-                _ = flock(fd, LOCK_UN)
+                if locked { _ = flock(fd, LOCK_UN) }
                 _ = close(fd)
             }
-            while flock(fd, LOCK_EX) != 0 {
-                if errno != EINTR { throw MemoryFuseStoreError.ioFailure }
+            if let timeout {
+                let bounded = max(0, timeout)
+                let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(bounded * 1_000_000_000)
+                while true {
+                    if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+                        locked = true
+                        break
+                    }
+                    if errno == EINTR { continue }
+                    if (errno == EWOULDBLOCK || errno == EAGAIN), DispatchTime.now().uptimeNanoseconds < deadline {
+                        usleep(1_000)
+                        continue
+                    }
+                    throw MemoryFuseStoreError.ioFailure
+                }
+            } else {
+                while flock(fd, LOCK_EX) != 0 {
+                    if errno != EINTR { throw MemoryFuseStoreError.ioFailure }
+                }
+                locked = true
             }
         #endif
         return try body()
@@ -147,7 +172,7 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
     private func writeRecord(_ record: MemoryFuseProtectionRecord) throws {
         do {
             let data = try JSONEncoder().encode(record)
-            try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUnlessOpen])
+            try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         } catch {
             throw MemoryFuseStoreError.ioFailure
         }
@@ -222,7 +247,7 @@ public final class MemoryFuseProtectionStore: @unchecked Sendable {
     @discardableResult
     public func recordTerminalFuse(sessionID: String, generation: Int64, footprintBytes: UInt64) -> String? {
         do {
-            return try withLock {
+            return try withLock(timeout: Self.terminalRecordLockTimeout) {
                 guard var record = try readRecord(), record.sessionID == sessionID else { return nil }
                 let event = UUID().uuidString
                 record.protectionActive = true

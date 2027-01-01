@@ -83,10 +83,16 @@
             return options
         }
 
-        /// Notification delivery is optional. Denial never suppresses the coordinator's
-        /// appMessage; callers always publish that in-App fault state independently.
-        public func deliver(_ notice: MemoryFuseFaultNotice) async {
-            guard policy.canDeliverSystemNotice else { return }
+        /// Notification delivery is optional. Refresh actual Apple authorization BEFORE claiming
+        /// the cross-process ledger reservation. A rejected submission rolls the reservation back
+        /// so a later reconciliation can retry. Denial never suppresses the in-App fault state.
+        @discardableResult
+        public func deliver(_ notice: MemoryFuseFaultNotice,
+                            claim: () -> Bool, release: () -> Void) async -> Bool
+        {
+            await refreshAuthorization()
+            guard policy.canDeliverSystemNotice else { return false }
+            guard claim() else { return true }
             let content = UNMutableNotificationContent()
             content.title = notice.title
             content.body = notice.appMessage
@@ -95,9 +101,12 @@
             let request = UNNotificationRequest(identifier: "memory-fuse-\(notice.eventID)", content: content, trigger: nil)
             do {
                 try await center.add(request)
+                return true
             } catch {
+                release()
                 // The in-App notice and manual recovery path remain available.
                 NSLog("[JiejieBox] memory-fuse notification delivery failed: \(error.localizedDescription)")
+                return false
             }
         }
 

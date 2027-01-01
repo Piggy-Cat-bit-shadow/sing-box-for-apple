@@ -198,8 +198,14 @@
             // Durable in-App state is always reflected, including on a deduped cold launch.
             notice = coordinator.notice
             if let deliverableNotice {
-                // Only the optional system notification is deduped. Denial never clears notice.
-                await adapter.deliver(deliverableNotice)
+                // The adapter refreshes real authorization before reserving; a failed platform
+                // submission releases the reservation for later reconciliation. In-App notice
+                // above is already published and independent from optional delivery.
+                _ = await adapter.deliver(
+                    deliverableNotice,
+                    claim: { [coordinator] in coordinator.claimSystemNotice(deliverableNotice) },
+                    release: { [coordinator] in coordinator.releaseSystemNotice(deliverableNotice) }
+                )
             }
         }
 

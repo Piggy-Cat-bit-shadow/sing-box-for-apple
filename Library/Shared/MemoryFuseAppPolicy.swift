@@ -227,8 +227,36 @@ public final class MemoryFuseNoticeLedger: @unchecked Sendable {
         // Keep a small recent set; events are unique, so old IDs cannot recur legitimately.
         if state.presentedEventIDs.count > 32 { state.presentedEventIDs.removeFirst(state.presentedEventIDs.count - 32) }
         guard let data = try? JSONEncoder().encode(state) else { return false }
-        guard (try? data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])) != nil else { return false }
+        guard (try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else { return false }
         return true
+    }
+
+    /// Release a reservation after a platform submission failure. The caller must have made the
+    /// claim; rollback is cross-process so a later foreground/extension reconciliation can retry.
+    @discardableResult
+    public func release(_ eventID: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard (try? fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil
+        else { return false }
+        #if canImport(Darwin)
+            let fd = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+            guard fd >= 0 else { return false }
+            defer {
+                _ = flock(fd, LOCK_UN)
+                _ = close(fd)
+            }
+            while flock(fd, LOCK_EX) != 0 {
+                if errno != EINTR { return false }
+            }
+        #endif
+        var state = State(presentedEventIDs: [])
+        if let data = try? Data(contentsOf: url), let decoded = try? JSONDecoder().decode(State.self, from: data) {
+            state = decoded
+        }
+        guard state.presentedEventIDs.contains(eventID) else { return true }
+        state.presentedEventIDs.removeAll { $0 == eventID }
+        guard let data = try? JSONEncoder().encode(state) else { return false }
+        return (try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
     }
 }
 
@@ -259,7 +287,7 @@ public final class MemoryFuseNotificationOptInStore: @unchecked Sendable {
         let value = MemoryFuseNotificationOptIn(userEnabled: enabled, purposeAccepted: purposeAccepted)
         guard let data = try? JSONEncoder().encode(value),
               (try? fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil,
-              (try? data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])) != nil
+              (try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
         else { return false }
         return true
     }
@@ -331,8 +359,9 @@ public final class MemoryFuseAppCoordinator {
     /// Reconciliation entry for cold launch, foreground activation and VPN status changes.
     /// `notice` is reconstructed from durable protection on every call, so a cold launch still
     /// shows manual recovery even when the system-notification ledger already claimed the event.
-    /// The return value is non-nil only when a new system notification may be delivered; denial
-    /// never suppresses `notice`.
+    /// The return value is the candidate for optional system delivery. The adapter must refresh
+    /// authorization and atomically claim it AFTER eligibility succeeds; denial never suppresses
+    /// the durable in-App `notice`.
     public func reconcile(trigger: MemoryFuseReconcileTrigger, tunnelIsActive: Bool, userStopped: Bool,
                           tunnelIsConnected: Bool = false,
                           lastDisconnectErrorDomain: String? = nil, lastDisconnectErrorCode: Int? = nil,
@@ -362,9 +391,19 @@ public final class MemoryFuseAppCoordinator {
             connectionKnown: connectionKnown
         ) else { return nil }
         lock.lock(); currentNotice = notice; lock.unlock()
-        // Dedupe only the optional system notification. The durable in-App notice above remains.
-        guard ledger.claim(notice.eventID) else { return nil }
         return notice
+    }
+
+    /// Reserve the optional system delivery only after the adapter verified actual eligibility.
+    /// False means another process already reserved it or the shared ledger is unavailable.
+    public func claimSystemNotice(_ notice: MemoryFuseFaultNotice) -> Bool {
+        ledger.claim(notice.eventID)
+    }
+
+    /// Roll back a reservation when the platform rejects submission, so later reconciliation can
+    /// retry without turning dedupe into permanent notice loss.
+    public func releaseSystemNotice(_ notice: MemoryFuseFaultNotice) {
+        _ = ledger.release(notice.eventID)
     }
 
     /// Only the explicit in-App recovery button calls this. It prepares the token and invokes the
